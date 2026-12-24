@@ -141,7 +141,7 @@ main(int argc, char **argv)
         }
 
         flick_cfg_default(&cfg);
-        if (rnd() % 3 == 0) cfg.flags = rnd() & 0xfffff;
+        if (rnd() % 3 == 0) cfg.flags = rnd() & 0x3fffff;
         if (rnd() % 3 == 0) cfg.whitespace = (uint8_t) (rnd() % 3);
         if (rnd() % 3 == 0) cfg.comments = (uint8_t) (rnd() % 3);
         if (rnd() % 8 == 0) cfg.max_tag = 256 + rnd() % 64;

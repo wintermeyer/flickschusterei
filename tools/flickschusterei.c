@@ -19,6 +19,7 @@ usage(void)
         "      attr-quotes attr-empty attr-bool attr-default attr-class attr-css\n"
         "      attr-js self-close end-tags start-tags css js json keep-newlines\n"
         "      keep-bang control sort-attrs sort-class lowercase attr-entities\n"
+        "      entities lenient\n"
         "  --none                    start from everything disabled\n"
         "  --max-tag BYTES\n"
         "  --chunk BYTES             feed the input in pieces of this size\n"
@@ -43,6 +44,7 @@ flag(const char *n)
         { "control", FLICK_F_CONTROL }, { "sort-attrs", FLICK_F_SORT_ATTRS },
         { "sort-class", FLICK_F_SORT_CLASS }, { "lowercase", FLICK_F_LOWERCASE },
         { "attr-entities", FLICK_F_ATTR_ENTITIES },
+        { "entities", FLICK_F_ENTITIES }, { "lenient", FLICK_F_LENIENT },
     };
     size_t i;
 

@@ -24,6 +24,6 @@ row "+ keep-newlines" --enable keep-newlines
 row "comments all" --comments all
 row "comments keep" --comments keep
 row "+ sort-class" --enable sort-class
-for f in attr-entities sort-attrs lowercase attr-quotes attr-empty attr-bool attr-default attr-class attr-css attr-js self-close end-tags start-tags css js json; do
+for f in lenient entities attr-entities sort-attrs lowercase attr-quotes attr-empty attr-bool attr-default attr-class attr-css attr-js self-close end-tags start-tags css js json; do
   row "- $f" --disable $f
 done

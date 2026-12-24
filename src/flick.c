@@ -45,7 +45,8 @@ static flick_set SET_UNQEND; /* ends an unquoted attribute value */
 #define C_AMP    0x01u
 #define C_DQ     0x02u
 #define C_SQ     0x04u
-#define C_UNSAFE 0x7eu /* quotes, whitespace, = < > ` : needs quoting */
+#define C_UNSAFE 0xfeu /* quotes, whitespace, = < > ` : needs quoting */
+#define C_ENDS   0x98u /* whitespace and > : what really ends an unquoted value */
 
 static void kw_tables_init(void);
 
@@ -87,7 +88,7 @@ flick_global_init(void)
     {
         /* one bit per row of the ASCII table, plus one each for & " ' */
         static const uint8_t bits[] = {
-            C_AMP, C_DQ, C_SQ, 0x08, 0x10, 0x10, 0x10, 0x10, 0x20, 0x20, 0x20, 0x40
+            C_AMP, C_DQ, C_SQ, 0x08, 0x10, 0x10, 0x10, 0x10, 0x20, 0x20, 0x80, 0x40
         };
 
         flick_classes_init(&CLS_ATTR, "&\"' \t\n\f\r<=>`", bits);
@@ -129,106 +130,134 @@ flick_set_cpu(unsigned flags)
 #define EF_HEAD    0x0080  /* blocks <body> omission */
 #define EF_FOREIGN 0x0100
 #define EF_OMIT    0x0200  /* end tag is optional */
+/* for the lenient end-tag rule, see pend_resolve() */
+#define EF_ORD     0x0400  /* ordinary element: neither special nor formatting */
+#define EF_LPOP    0x0800  /* its end tag pops everything down to its element */
+#define EF_LDROP   0x1000  /* special, but its end tag may be left to an EF_LPOP one */
 
 #define B  EF_BLOCK
 #define BP (EF_BLOCK | EF_PCLOSE | EF_IMPL)
 #define BI (EF_BLOCK | EF_IMPL)
 #define V  EF_VOID
+#define O  EF_ORD
+#define LC EF_LPOP
+#define LD (EF_LPOP | EF_LDROP)
 
 #define ELEMENTS(X) \
     X(a, 0) \
-    X(address, BP) \
+    X(abbr, O) \
+    X(address, BP | LD) \
     X(applet, EF_IMPL) \
     X(area, V) \
-    X(article, BP) \
-    X(aside, BP) \
-    X(audio, 0) \
+    X(article, BP | LD) \
+    X(aside, BP | LD) \
+    X(audio, O) \
     X(base, V | B | EF_TRANSP | EF_HEAD) \
     X(basefont, V | EF_HEAD) \
+    X(bdi, O) \
+    X(bdo, O) \
     X(bgsound, V | EF_HEAD) \
-    X(blockquote, BP) \
+    X(blockquote, BP | LD) \
     X(body, BI | EF_OMIT) \
     X(br, V | B) \
-    X(button, EF_IMPL) \
+    X(button, EF_IMPL | LC) \
+    X(canvas, O) \
     X(caption, BI | EF_OMIT) \
-    X(center, BP) \
+    X(center, BP | LD) \
+    X(cite, O) \
     X(col, V | B) \
     X(colgroup, B | EF_OMIT) \
+    X(data, O) \
     X(datalist, 0) \
-    X(dd, BI | EF_OMIT) \
-    X(details, BP) \
-    X(dialog, BP) \
-    X(dir, BP) \
-    X(div, BP) \
-    X(dl, BP) \
-    X(dt, BI | EF_OMIT) \
+    X(dd, BI | EF_OMIT | LD) \
+    X(del, O) \
+    X(details, BP | LD) \
+    X(dfn, O) \
+    X(dialog, BP | LD) \
+    X(dir, BP | LD) \
+    X(div, BP | LD) \
+    X(dl, BP | LD) \
+    X(dt, BI | EF_OMIT | LD) \
     X(embed, V) \
-    X(fieldset, BP) \
-    X(figcaption, BP) \
-    X(figure, BP) \
-    X(footer, BP) \
+    X(fieldset, BP | LD) \
+    X(figcaption, BP | LD) \
+    X(figure, BP | LD) \
+    X(footer, BP | LD) \
     X(foreignobject, 0) \
     X(form, BP) \
-    X(h1, BP) \
-    X(h2, BP) \
-    X(h3, BP) \
-    X(h4, BP) \
-    X(h5, BP) \
-    X(h6, BP) \
+    X(h1, BP | LD) \
+    X(h2, BP | LD) \
+    X(h3, BP | LD) \
+    X(h4, BP | LD) \
+    X(h5, BP | LD) \
+    X(h6, BP | LD) \
     X(head, B | EF_HEAD | EF_OMIT) \
-    X(header, BP) \
-    X(hgroup, BP) \
+    X(header, BP | LD) \
+    X(hgroup, BP | LD) \
     X(hr, V | B | EF_PCLOSE) \
     X(html, BI | EF_HEAD | EF_OMIT) \
     X(iframe, EF_RAW) \
     X(img, V) \
     X(input, V) \
+    X(ins, O) \
+    X(kbd, O) \
     X(keygen, V) \
+    X(label, O) \
     X(legend, B) \
-    X(li, BI | EF_OMIT) \
+    X(li, BI | EF_OMIT | LD) \
     X(link, V | EF_TRANSP | EF_HEAD) \
-    X(listing, BI | EF_PRE) \
-    X(main, BP) \
+    X(listing, BI | EF_PRE | LD) \
+    X(main, BP | LD) \
+    X(mark, O) \
     X(marquee, EF_IMPL) \
     X(math, EF_FOREIGN) \
-    X(menu, BP) \
+    X(menu, BP | LD) \
     X(meta, V | EF_TRANSP | EF_HEAD) \
-    X(nav, BP) \
+    X(nav, BP | LD) \
     X(noembed, EF_RAW) \
     X(noframes, EF_RAW | EF_HEAD) \
     X(noscript, EF_HEAD) \
     X(object, EF_IMPL) \
-    X(ol, BP) \
+    X(ol, BP | LC) \
     X(optgroup, B | EF_OMIT) \
     X(option, B | EF_OMIT) \
-    X(p, B | EF_PCLOSE | EF_OMIT) \
+    X(output, O) \
+    X(p, B | EF_PCLOSE | EF_OMIT | LD) \
     X(param, V) \
+    X(picture, O) \
     X(plaintext, EF_RAW | B) \
-    X(pre, BP | EF_PRE) \
+    X(pre, BP | EF_PRE | LD) \
+    X(q, O) \
     X(rp, EF_OMIT) \
     X(rt, EF_OMIT) \
     X(ruby, 0) \
+    X(samp, O) \
     X(script, EF_RAW | EF_TRANSP | EF_HEAD) \
-    X(search, BP) \
-    X(section, BP) \
+    X(search, BP | LD) \
+    X(section, BP | LD) \
     X(select, 0) \
     X(source, V) \
+    X(span, O) \
     X(style, EF_RAW | EF_TRANSP | EF_HEAD) \
-    X(summary, BI) \
+    X(sub, O) \
+    X(summary, BI | LD) \
+    X(sup, O) \
     X(svg, EF_FOREIGN) \
     X(table, BP) \
     X(tbody, BI | EF_OMIT) \
-    X(td, BI | EF_OMIT) \
+    X(td, BI | EF_OMIT | LC) \
     X(template, EF_TRANSP | EF_HEAD | EF_IMPL) \
     X(textarea, EF_RAW) \
     X(tfoot, BI | EF_OMIT) \
-    X(th, BI | EF_OMIT) \
+    X(th, BI | EF_OMIT | LC) \
     X(thead, BI | EF_OMIT) \
+    X(time, O) \
     X(title, EF_RAW | B | EF_TRANSP | EF_HEAD) \
     X(tr, BI | EF_OMIT) \
     X(track, V) \
-    X(ul, BP) \
-    X(video, 0) \
+    X(ul, BP | LC) \
+    X(var, O) \
+    X(video, O) \
     X(wbr, V) \
     X(xmp, EF_RAW | B)
 
@@ -239,6 +268,8 @@ enum {
 #undef X
     E_count
 };
+
+typedef char flick_ids_fit_a_set[E_count <= 128 ? 1 : -1];
 
 typedef struct {
     const char *name;
@@ -805,7 +836,9 @@ css_tok(cssmin *s, uint8_t c, uint8_t *o)
     }
     if (s->cmt) {
         s->cmt = 0;
-        if (!s->ws && (T[s->prev] & T_CSSID) && (T[c] & T_CSSID)) {
+        /* also keeps "<", "/" and a name from forming an end tag */
+        if (!s->ws && (s->prev == '<' || s->prev == '/'
+                       || ((T[s->prev] & T_CSSID) && (T[c] & T_CSSID)))) {
             *o++ = '/'; *o++ = '*'; *o++ = '*'; *o++ = '/';
         }
     }
@@ -970,6 +1003,12 @@ enum { M_DATA, M_RAW, M_COMMENT, M_COPY_GT, M_CDATA, M_VTAG, M_PLAIN };
 enum { K_START, K_END, K_TEXT, K_WS, K_COMMENT, K_EOF };
 enum { R_VERB, R_JS, R_CSS, R_JSON, R_TITLE };
 enum { CK_SMALL, CK_TAG };
+
+/* a set of element ids; bit 0 says that one of them is a special element */
+typedef struct { uint64_t b[2]; } idset;
+
+#define PEND_MAX   24
+#define PEND_BYTES 200  /* with a held tag and a space this stays inside FLICK_SLACK */
 enum {
     F_TAGNAME, F_BEFORE_NAME, F_ATTR_NAME, F_AFTER_NAME, F_BEFORE_VALUE,
     F_DQ, F_SQ, F_UNQ, F_DONE
@@ -983,9 +1022,30 @@ struct flick {
     uint8_t  mode;
     uint8_t  passthru, bof, off;
     uint8_t  ws_pending, ws_nl, at_boundary, ignorable_ws;
+    /*
+     * lt: the output ends in text that must not touch the text after it,
+     * a literal '<' or an unfinished character reference. A token removed
+     * right there would join the two into a tag or a different character.
+     * lt_prev is the value the last resolve() found.
+     */
+    uint8_t  lt, lt_prev;
     uint8_t  held_end, held_start;
+    /* end tags the next end tag may make unnecessary, innermost first */
+    uint8_t  pend[PEND_MAX], npend, pend_bytes, no_hold;
+    /*
+     * What the parser still has open inside an element although we are done
+     * with it: elements whose end tags were dropped or omitted in there.
+     * One set per waiting tag, one for the held tag, one for the tag that
+     * the current resolve() omitted, one for what the last settle dropped.
+     */
+    idset    pend_in[PEND_MAX], held_in, omit_in, settle_in;
+    /*
+     * Whitespace in front of a waiting tag shares its fate: written with it,
+     * or handed on to the tag that closes in its place. 0, ' ' or '\n'.
+     */
+    uint8_t  pend_ws[PEND_MAX], pend_next, ws_keep, settle_ws;
     uint8_t  last_kind, last_id;
-    uint8_t  stack_broken;
+    uint8_t  stack_broken, pop_over;
     uint8_t  ckind, fs, fs_end;
     uint8_t  vt_end, vt_id, vt_last;
     uint16_t vt_key;
@@ -1042,7 +1102,7 @@ flick_destroy(flick *s)
 size_t
 flick_bound(const flick *s, size_t n)
 {
-    return n + s->clen + 64;
+    return n + s->clen + FLICK_SLACK;
 }
 
 int
@@ -1063,13 +1123,24 @@ st_push(flick *s, uint16_t k)
     else s->stack_broken = 1;
 }
 
+static int is_stopper(unsigned k);
+
 static int
 st_pop_to(flick *s, uint16_t k)
 {
     unsigned i;
 
     for (i = s->sp; i-- > 0; ) {
-        if (s->stack[i] == k) { s->sp = (uint16_t) i; return 1; }
+        if (s->stack[i] == k) {
+            /* did it close something a following <li> would stop at? */
+            unsigned j;
+
+            s->pop_over = 0;
+            for (j = i + 1; j < s->sp; j++)
+                if (is_stopper(s->stack[j])) s->pop_over = 1;
+            s->sp = (uint16_t) i;
+            return 1;
+        }
     }
     return 0;
 }
@@ -1095,6 +1166,179 @@ emit_end_tag(uint8_t *o, int id)
     return o;
 }
 
+static void
+idset_add(idset *a, int id)
+{
+    a->b[id >> 6] |= (uint64_t) 1 << (id & 63);
+    if (!(EL[id].fl & EF_ORD)) a->b[0] |= 1;
+}
+
+static void
+idset_or(idset *a, const idset *b)
+{
+    a->b[0] |= b->b[0];
+    a->b[1] |= b->b[1];
+}
+
+/* would the end tag of c stop at something in the set before it gets to c? */
+static int
+idset_blocks(const idset *a, int c)
+{
+    int h;
+
+    if (!(EL[c].fl & EF_LPOP)) return (int) (a->b[0] & 1);
+    if (c >= E_h1 && c <= E_h6) {
+        for (h = E_h1; h <= E_h6; h++)
+            if (a->b[h >> 6] >> (h & 63) & 1) return 1;
+        return 0;
+    }
+    return (int) (a->b[c >> 6] >> (c & 63) & 1);
+}
+
+static uint8_t *
+pend_emit(uint8_t *o, int id)
+{
+    *o++ = '<'; *o++ = '/';
+    memcpy(o, EL[id].name, EL[id].len);
+    o += EL[id].len;
+    *o++ = '>';
+    return o;
+}
+
+static uint8_t *pend_settle(flick *s, int closer, uint8_t *o);
+
+/* nothing follows that closes them: the last one stays, and may close the rest */
+static uint8_t *
+pend_flush(flick *s, uint8_t *o)
+{
+    return pend_settle(s, 0, o);
+}
+
+/* no room: the innermost waiting tag is written after all, which is always right */
+static uint8_t *
+pend_shift(flick *s, uint8_t *o)
+{
+    int n = --s->npend;
+
+    if (s->pend_ws[0] && !(EL[s->pend[0]].fl & EF_BLOCK)) *o++ = s->pend_ws[0];
+    o = pend_emit(o, s->pend[0]);
+    s->pend_bytes = (uint8_t) (s->pend_bytes - EL[s->pend[0]].len - 4);
+    memmove(s->pend, s->pend + 1, (size_t) n);
+    memmove(s->pend_ws, s->pend_ws + 1, (size_t) n);
+    memmove(s->pend_in, s->pend_in + 1, (size_t) n * sizeof(s->pend_in[0]));
+    return o;
+}
+
+/* would the end tag of c close an open e above it just as well? */
+static int
+pend_closes(int c, int e)
+{
+    unsigned cf = EL[c].fl, ef = EL[e].fl;
+
+    if (c == e) return 0;                    /* it would close the inner one only */
+    if (cf & EF_LPOP) {
+        /* </h2> closes whichever heading is innermost */
+        if (c >= E_h1 && c <= E_h6 && e >= E_h1 && e <= E_h6) return 0;
+        return 1;
+    }
+    /* any other end tag gives up at the first special element on its way */
+    return (cf & EF_ORD) && (ef & EF_ORD);
+}
+
+/*
+ * An <li>, <dd> or <dt> start tag closes the open item of its kind, but it
+ * stops looking for one at the first special element other than address,
+ * div and p. Such an element must not be left open inside an item whose own
+ * end tag is omitted.
+ */
+static int
+is_stopper(unsigned k)
+{
+    if (k == 0 || k >= E_count) return 0;       /* unknown names are ordinary */
+    if (EL[k].fl & EF_ORD) return 0;
+    switch (k) {
+    case E_a: case E_datalist: case E_ruby: case E_rp: case E_rt:
+    case E_address: case E_div: case E_p:
+        return 0;
+    }
+    return 1;
+}
+
+/*
+ * The lenient end-tag rule. "</span></div>" needs no "</span>": the parser's
+ * rule for "</div>" pops every element above the div, whatever it is. End
+ * tags of that kind wait in s->pend until it is known what follows them:
+ *   - at the end of the document all of them go;
+ *   - before an end tag that closes them anyway they go. That closer is the
+ *     tag that is really written next, and its element is their parent (top
+ *     of our stack), so a run like "</b></section></a>" is judged as a whole;
+ *   - before anything else they are written out, because the next token
+ *     would land inside their elements otherwise.
+ * A tag that has to stay becomes the closer for the ones before it.
+ */
+static uint8_t *
+pend_settle(flick *s, int closer, uint8_t *o)
+{
+    uint8_t keep[PEND_MAX];
+    int     i, first = closer;
+
+    memset(&s->settle_in, 0, sizeof(s->settle_in));
+    for (i = s->npend; i-- > 0; ) {
+        int e = s->pend[i];
+
+        keep[i] = !(closer && pend_closes(closer, e)
+                    && !idset_blocks(&s->pend_in[i], closer));
+        if (keep[i]) {
+            closer = e;
+            first = 0;
+        } else if (closer == first) {
+            /* still open inside the closer, should that one be omitted too */
+            idset_add(&s->settle_in, e);
+            idset_or(&s->settle_in, &s->pend_in[i]);
+            if (is_stopper((unsigned) e)
+                && (first == E_li || first == E_dd || first == E_dt))
+                s->no_hold = 1;
+        }
+    }
+    s->settle_ws = 0;
+    for (i = 0; i < s->npend; i++) {
+        if (s->pend_ws[i]) s->settle_ws = s->pend_ws[i];
+        if (keep[i]) {
+            /* in front of a block's end tag it is not rendered */
+            if (s->settle_ws && !(EL[s->pend[i]].fl & EF_BLOCK)) *o++ = s->settle_ws;
+            s->settle_ws = 0;
+            o = pend_emit(o, s->pend[i]);
+        }
+    }
+    s->npend = 0;
+    s->pend_bytes = 0;
+    return o;
+}
+
+/* what resolve() does about them; an end tag that may close them decides itself */
+static uint8_t *
+pend_resolve(flick *s, int kind, int id, int textish, uint8_t *o)
+{
+    if (!textish) {
+        if (kind == K_EOF) {
+            s->npend = 0;
+            s->pend_bytes = 0;
+            return o;
+        }
+        if (kind == K_END && !s->stack_broken) {
+            /*
+             * "</body>" and "</html>" close nothing. They are held back
+             * themselves, so the decision can wait for what comes after.
+             */
+            if ((id == E_body || id == E_html) && (s->f & FLICK_F_END_TAGS)
+                && !s->lt_prev)
+                return o;
+            if (id && ST_TOP(s) == id) return o;   /* end_tag() settles it */
+        }
+    }
+    return pend_flush(s, o);
+}
+
 /*
  * Called before every token that reaches the output. Decides what happens to
  * a held optional tag and to pending whitespace, now that the next token is
@@ -1105,9 +1349,18 @@ resolve(flick *s, int kind, int id, unsigned fl, uint8_t *o)
 {
     int emit_ws = 0, textish;
 
+    s->lt_prev = s->lt;
+    s->lt = 0;
+    s->ws_keep = 0;
+    if (s->ws_pending && s->pend_next && !s->lt_prev) {
+        s->ws_pending = 0;
+        s->ws_keep = (s->ws_nl && (s->f & FLICK_F_KEEP_NEWLINES)) ? '\n' : ' ';
+    }
+    s->pend_next = 0;
     if (s->ws_pending) {
         s->ws_pending = 0;
-        emit_ws = !(s->wsmode == FLICK_WS_AGGRESSIVE
+        emit_ws = s->lt_prev
+                  || !(s->wsmode == FLICK_WS_AGGRESSIVE
                     && (kind == K_EOF
                         || ((kind == K_START || kind == K_END) && (fl & EF_BLOCK))));
     }
@@ -1115,6 +1368,10 @@ resolve(flick *s, int kind, int id, unsigned fl, uint8_t *o)
         s->ignorable_ws = 0;
 
     textish = emit_ws || kind == K_TEXT || kind == K_WS || kind == K_COMMENT;
+
+    s->no_hold = 0;
+    memset(&s->omit_in, 0, sizeof(s->omit_in));
+    if (s->npend) o = pend_resolve(s, kind, id, textish, o);
 
     if (s->held_end) {
         int      h = s->held_end, omit = 0;
@@ -1188,7 +1445,13 @@ resolve(flick *s, int kind, int id, unsigned fl, uint8_t *o)
                 break;
             }
         }
-        if (!omit) o = emit_end_tag(o, h);
+        if (!omit) {
+            o = emit_end_tag(o, h);
+        } else if (kind == K_END) {
+            s->omit_in = s->held_in;
+            idset_add(&s->omit_in, h);
+        }
+        memset(&s->held_in, 0, sizeof(s->held_in));
     }
 
     if (s->held_start) {
@@ -1199,12 +1462,17 @@ resolve(flick *s, int kind, int id, unsigned fl, uint8_t *o)
         case E_html:
             omit = kind != K_COMMENT;
             break;
+        /*
+         * A stray end tag is ignored by the parser and leaves it where it
+         * was, so what follows would still land on the wrong side.
+         */
         case E_head:
-            omit = !textish;
+            omit = !textish && !(kind == K_END && id != E_head);
             break;
         case E_body:
             omit = !emit_ws && kind != K_COMMENT && kind != K_WS
-                   && !(kind == K_START && (fl & EF_HEAD));
+                   && !(kind == K_START && (fl & EF_HEAD))
+                   && !(kind == K_END && id != E_body && id != E_html);
             break;
         case E_tbody:
             omit = !textish && kind == K_START && id == E_tr;
@@ -1225,7 +1493,8 @@ resolve(flick *s, int kind, int id, unsigned fl, uint8_t *o)
 }
 
 #define NEEDS_RESOLVE(s) \
-    ((s)->ws_pending | (s)->held_end | (s)->held_start | (s)->ignorable_ws)
+    ((s)->ws_pending | (s)->held_end | (s)->held_start | (s)->ignorable_ws \
+     | (s)->npend)
 
 /* ------------------------------------------------------------------ */
 /* tags                                                                */
@@ -1525,6 +1794,12 @@ static void
 start_effects(flick *s, int id, unsigned fl, uint16_t key, int self_close,
               int stype, int css_ok)
 {
+    /* <pre> inside <svg> is an error that throws the parser back into HTML */
+    if (s->foreign_depth && (fl & EF_PRE)) {
+        s->foreign_depth = 0;
+        s->nisland = 0;
+        s->stack_broken = 1;
+    }
     if (s->foreign_depth) {
         if (!self_close) {
             if (fl & EF_FOREIGN) {
@@ -1611,6 +1886,59 @@ unquote_refs(const uint8_t *v, size_t n, int quote, uint8_t *d)
     return (size_t) (d - d0);
 }
 
+/*
+ * Character references in an attribute value that say nothing the character
+ * itself could not say: &lt; &gt;, the quote the value is not wrapped in, and
+ * &amp; where the text after it cannot be read as a reference again. That is
+ * the case before "name=", which is what a query string looks like, and
+ * before anything that is neither a letter, a digit nor '#'. Works in place.
+ */
+static size_t
+decode_refs(const uint8_t *v, size_t n, int quote, uint8_t *d)
+{
+    const uint8_t *e = v + n, *a;
+    uint8_t       *d0 = d;
+    uint8_t        other = (quote == '"') ? '\'' : '"';
+
+    while (v < e) {
+        size_t  r = 0, left;
+        uint8_t c = 0;
+
+        a = memchr(v, '&', (size_t) (e - v));
+        if (!a) a = e;
+        memmove(d, v, (size_t) (a - v));
+        d += a - v;
+        v = a;
+        if (v == e) break;
+        left = (size_t) (e - v) - 1;
+        if (left >= 3 && v[2] == 't' && v[3] == ';' && (v[1] == 'l' || v[1] == 'g')) {
+            r = 4;
+            c = (v[1] == 'l') ? '<' : '>';
+        } else if (left >= 4 && !memcmp(v + 1, "amp;", 4)) {
+            const uint8_t *t = v + 5;
+
+            while (t < e && (T[*t] & (T_ALPHA | T_DIGIT))) t++;
+            if (t == v + 5 ? (t == e || *t != '#') : (t < e && *t == '=')) {
+                r = 5;
+                c = '&';
+            }
+        } else if (other == '\'') {
+            if ((left >= 4 && !memcmp(v + 1, "#39;", 4))) r = 5;
+            else if (left >= 5 && (!memcmp(v + 1, "apos;", 5) || !memcmp(v + 1, "#x27;", 5)
+                                   || !memcmp(v + 1, "#X27;", 5))) r = 6;
+            c = other;
+        } else {
+            if ((left >= 4 && !memcmp(v + 1, "#34;", 4))) r = 5;
+            else if (left >= 5 && (!memcmp(v + 1, "quot;", 5) || !memcmp(v + 1, "#x22;", 5)
+                                   || !memcmp(v + 1, "#X22;", 5))) r = 6;
+            c = other;
+        }
+        if (r) { *d++ = c; v += r; }
+        else *d++ = *v++;
+    }
+    return (size_t) (d - d0);
+}
+
 static const uint8_t *
 start_tag(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po)
 {
@@ -1649,6 +1977,7 @@ start_tag(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po)
 
         a = (nat < MAX_ATTRS) ? &at[nat] : &at[MAX_ATTRS - 1];
         if (nat < MAX_ATTRS) nat++; else overflow = 1;
+        if (*q == '=') overflow = 1;   /* "x =y" would turn into x="y" */
         a->n0 = q++;
         while (q < end && !(T[*q] & T_ATTREND)) q++;
         if (q == end) { s->fs = F_ATTR_NAME; return NULL; }
@@ -1802,6 +2131,17 @@ start_tag(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po)
                 }
             }
 
+            if ((tf & FLICK_F_ENTITIES) && quote && vlen >= 4 && (cls & C_AMP)) {
+                size_t nl = decode_refs(v, vlen, quote, o + 2);
+
+                if (nl < vlen) {
+                    v = o + 2;
+                    vlen = nl;
+                    moved = 1;
+                    cls = flick_dsp.class_or(v, vlen, &CLS_ATTR);
+                }
+            }
+
             if (!foreign && vlen) {
                 switch (a->kind) {
                 case A_CLASS:
@@ -1858,7 +2198,10 @@ start_tag(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po)
             safe = !a->quote;
             if (!safe && (tf & FLICK_F_ATTR_QUOTES)) {
                 if (moved) cls = flick_dsp.class_or(v, vlen, &CLS_ATTR);
-                safe = !(cls & C_UNSAFE);
+                /* the parser only minds whitespace, '>' and a leading quote */
+                safe = (tf & FLICK_F_LENIENT)
+                       ? !(cls & C_ENDS) && v[0] != '"' && v[0] != '\''
+                       : !(cls & C_UNSAFE);
             }
             if (safe) {
                 *o++ = '=';
@@ -1897,6 +2240,7 @@ effects:
     if (!foreign) {
         /* optional start tags without attributes wait for the next token */
         if (nat == 0 && !raw && (tf & FLICK_F_START_TAGS) && !s->stack_broken
+            && !s->lt_prev
             && (id == E_html || id == E_head || id == E_body
                 || (id == E_tbody
                     && ((s->last_kind == K_START && s->last_id == E_table)
@@ -1943,7 +2287,7 @@ end_tag(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po)
     uint8_t        lname[16];
     uint8_t       *o = *po;
     size_t         nlen, i;
-    int            id = 0, matched;
+    int            id = 0, matched, top, wait;
     unsigned       fl;
 
     while (q < end && !(T[*q] & T_NAMEEND)) q++;
@@ -1995,16 +2339,58 @@ end_tag(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po)
         return e;
     }
 
+    top = id && !s->stack_broken && ST_TOP(s) == id;
+    wait = (s->f & FLICK_F_LENIENT) && top && (fl & (EF_ORD | EF_LDROP))
+           && !((fl & EF_OMIT) && (s->f & FLICK_F_END_TAGS))
+           && ((s->f & FLICK_F_LOWERCASE) || !memcmp(name, lname, nlen));
+    s->pend_next = wait && s->wsmode == FLICK_WS_AGGRESSIVE
+                   && !s->held_end && !s->held_start;
     o = resolve(s, K_END, id, fl, o);
     matched = end_pop(s, id, fl, name_key(id, lname, nlen <= sizeof(lname) ? nlen : 0));
 
     if (!(s->f & FLICK_F_TAG_MASK)) {
         memcpy(o, p, (size_t) (e - p));
         o += e - p;
-    } else if ((fl & EF_OMIT) && (s->f & FLICK_F_END_TAGS) && !s->stack_broken
+    } else if (wait) {
+        /* wait and see whether the next end tag makes this one unnecessary */
+        while (s->npend == PEND_MAX || (s->npend && s->pend_bytes + nlen + 4 > PEND_BYTES))
+            o = pend_shift(s, o);
+        s->pend_ws[s->npend] = s->ws_keep;
+        s->pend_bytes++;
+        s->pend_in[s->npend] = s->omit_in;
+        s->pend[s->npend++] = (uint8_t) id;
+        s->pend_bytes = (uint8_t) (s->pend_bytes + nlen + 3);
+        (void) 0;
+        end_mark(s, id, fl);
+        *po = o;
+        return e;
+    }
+
+    /*
+     * This tag is written or held: the waiting ones are judged against it.
+     * Not so for </body> and </html>, where resolve() left them waiting.
+     */
+    memset(&s->settle_in, 0, sizeof(s->settle_in));
+    if (s->npend && !((id == E_body || id == E_html) && (s->f & FLICK_F_END_TAGS)
+                      && !s->stack_broken && !s->lt_prev))
+    {
+        o = pend_settle(s, (top && (fl & (EF_LPOP | EF_ORD))) ? id : 0, o);
+        /* whitespace that stood before a dropped tag now stands before this one */
+        if (s->settle_ws && !(fl & EF_BLOCK)) *o++ = s->settle_ws;
+    }
+
+    if (!(s->f & FLICK_F_TAG_MASK)) {
+        /* copied above */
+    } else if (!s->no_hold && (fl & EF_OMIT) && (s->f & FLICK_F_END_TAGS) && !s->stack_broken
+               && !s->lt_prev
+               /* "<li><pre></li><li>": without the end tag the second item
+                  would land inside the pre */
+               && !(s->pop_over && (id == E_li || id == E_dd || id == E_dt))
                && (matched || id == E_head || id == E_body || id == E_html))
     {
         s->held_end = (uint8_t) id;
+        s->held_in = s->settle_in;
+        idset_or(&s->held_in, &s->omit_in);
     } else {
         *o++ = '<'; *o++ = '/';
         if ((s->f & FLICK_F_LOWERCASE) && id != E_foreignobject) {
@@ -2246,7 +2632,7 @@ comment_open(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po, int f
 {
     const uint8_t *c = p + 4, *k;
     size_t         avail = (size_t) (end - c), win, i;
-    int            keep = 0, ctl = 0;
+    int            keep = 0, ctl = 0, lt = s->lt;
     uint8_t       *o = *po;
 
     if (avail < COMMENT_WINDOW && !final) return NULL;
@@ -2273,7 +2659,8 @@ comment_open(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po, int f
             s->wsmode = s->cfg.whitespace;
             s->cmode = s->cfg.comments;
         }
-    } else if (s->cmode == FLICK_COMMENTS_KEEP) {
+        keep = lt;
+    } else if (lt || s->cmode == FLICK_COMMENTS_KEEP) {
         keep = 1;
     } else {
         for (i = 0; i < s->cfg.nkeep && !keep; i++) {
@@ -2373,10 +2760,89 @@ done:
 /* ------------------------------------------------------------------ */
 /* text                                                                */
 
-static const uint8_t *
-text_run(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po)
+/*
+ * Does the text written in [o0, o) end inside something like "&am" or "&#3"?
+ * A run that is all letters and digits continues whatever came before it.
+ */
+static void
+text_tail(flick *s, const uint8_t *o0, const uint8_t *o)
 {
-    uint8_t *o = *po;
+    while (o > o0 && ((T[o[-1]] & (T_ALPHA | T_DIGIT)) || o[-1] == '#')) o--;
+    if (o > o0) s->lt = (o[-1] == '&');
+}
+
+/*
+ * In text only '<' and '&' mean anything, so a reference to '>' or to a
+ * quote can be the character itself. These are the ones rewritten.
+ */
+static const struct { const char *s; uint8_t len, c; } TEXT_REFS[] = {
+    { "&gt;", 4, '>' }, { "&quot;", 6, '"' }, { "&#39;", 5, '\'' },
+    { "&apos;", 6, '\'' }, { "&#34;", 5, '"' }, { "&#x27;", 6, '\'' },
+    { "&#x22;", 6, '"' }, { "&#X27;", 6, '\'' }, { "&#X22;", 6, '"' },
+};
+#define N_TEXT_REFS (sizeof(TEXT_REFS) / sizeof(TEXT_REFS[0]))
+
+/* rewrite them in what was just written to [b, o); returns the new end */
+static uint8_t *
+text_refs(uint8_t *b, uint8_t *o)
+{
+    uint8_t *a = memchr(b, '&', (size_t) (o - b)), *d, *n;
+    size_t   i;
+
+    if (!a) return o;
+    for (d = a; a < o; ) {
+        /* a is at an ampersand */
+        i = N_TEXT_REFS;
+        if (o - a >= 4 && (a[1] == 'g' || a[1] == 'q' || a[1] == '#' || a[1] == 'a')) {
+            for (i = 0; i < N_TEXT_REFS; i++) {
+                if ((size_t) (o - a) >= TEXT_REFS[i].len
+                    && !memcmp(a, TEXT_REFS[i].s, TEXT_REFS[i].len))
+                    break;
+            }
+        }
+        if (i < N_TEXT_REFS) {
+            *d++ = TEXT_REFS[i].c;
+            a += TEXT_REFS[i].len;
+        } else {
+            *d++ = *a++;
+        }
+        n = memchr(a, '&', (size_t) (o - a));
+        if (!n) n = o;
+        memmove(d, a, (size_t) (n - a));
+        d += n - a;
+        a = n;
+    }
+    return d;
+}
+
+/*
+ * The input ends here, but not the document. How many of the last bytes are
+ * the beginning of one of those references? They have to wait for the rest,
+ * or the output would depend on where the chunks happen to end.
+ */
+static size_t
+text_ref_tail(const uint8_t *p0, const uint8_t *end)
+{
+    size_t k, i;
+
+    for (k = 1; k <= 5 && k <= (size_t) (end - p0); k++) {
+        uint8_t c = *(end - k);
+
+        if (c == '&') {
+            for (i = 0; i < N_TEXT_REFS; i++)
+                if (k < TEXT_REFS[i].len && !memcmp(end - k, TEXT_REFS[i].s, k)) return k;
+            return 0;
+        }
+        if (!((T[c] & (T_ALPHA | T_DIGIT)) || c == '#')) return 0;
+    }
+    return 0;
+}
+
+static const uint8_t *
+text_run(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po, int final)
+{
+    uint8_t       *o = *po, *o0 = o;
+    const uint8_t *p0 = p;
 
     if (s->wsmode == FLICK_WS_OFF || s->pre_depth) {
         const uint8_t *q = memchr(p, '<', (size_t) (end - p));
@@ -2387,6 +2853,16 @@ text_run(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po)
         o += q - p;
         s->at_boundary = 0;
         s->last_kind = K_TEXT;
+        if (s->f & FLICK_F_ENTITIES) {
+            if (q == end && !final) {
+                size_t k = text_ref_tail(p0, end);
+
+                q -= k;
+                o -= k;
+            }
+            o = text_refs(o0, o);
+        }
+        text_tail(s, o0, o);
         *po = o;
         return q;
     }
@@ -2405,7 +2881,7 @@ text_run(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po)
             }
             if (p == end || *p == '<') break;
         }
-        if (s->held_end | s->held_start | s->ignorable_ws | s->ws_nl) {
+        if (s->held_end | s->held_start | s->ignorable_ws | s->ws_nl | s->npend) {
             o = resolve(s, K_TEXT, 0, 0, o);
         } else if (s->ws_pending) {
             s->ws_pending = 0;
@@ -2428,6 +2904,16 @@ text_run(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po)
         s->last_kind = K_TEXT;
         if (p == end || *p == '<') break;
     }
+    if (s->f & FLICK_F_ENTITIES) {
+        if (p == end && !final) {
+            size_t k = text_ref_tail(p0, end);
+
+            p -= k;
+            o -= k;
+        }
+        o = text_refs(o0, o);
+    }
+    text_tail(s, o0, o);
     *po = o;
     return p;
 }
@@ -2464,7 +2950,11 @@ run(flick *s, const uint8_t *buf, size_t len, uint8_t **po, int final)
         switch (s->mode) {
 
         case M_DATA:
-            if (*p != '<') { p = text_run(s, p, end, &o); break; }
+            if (*p != '<') {
+                p = text_run(s, p, end, &o, final);
+                if (p < end && *p != '<') goto small;   /* half a reference */
+                break;
+            }
             avail = (size_t) (end - p);
             if (avail < 2) {
                 if (!final) goto small;
@@ -2487,7 +2977,8 @@ run(flick *s, const uint8_t *buf, size_t len, uint8_t **po, int final)
                     p = r;
                     break;
                 }
-                if (p[2] == '>') { p += 3; break; }
+                /* "</>" is nothing to the parser and is dropped */
+                if (p[2] == '>' && !s->lt && !s->off) { p += 3; break; }
                 goto bogus;
             }
             if (p[1] == '!') {
@@ -2521,6 +3012,7 @@ run(flick *s, const uint8_t *buf, size_t len, uint8_t **po, int final)
             o = resolve(s, K_TEXT, 0, 0, o);
             *o++ = '<';
             p++;
+            s->lt = 1;
             s->at_boundary = 0;
             s->last_kind = K_TEXT;
             break;
@@ -2676,6 +3168,7 @@ flick_feed(flick *s, const uint8_t *in, size_t n, uint8_t *out)
     return (size_t) (o - out);
 
 oom:
+    o = resolve(s, K_TEXT, 0, 0, o);
     s->passthru = 1;
     memcpy(o, s->carry, s->clen);
     o += s->clen;

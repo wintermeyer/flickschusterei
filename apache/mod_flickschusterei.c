@@ -50,6 +50,8 @@ static const struct {
     { "sort_class", FLICK_F_SORT_CLASS },
     { "lowercase", FLICK_F_LOWERCASE },
     { "attr_entities", FLICK_F_ATTR_ENTITIES },
+    { "entities", FLICK_F_ENTITIES },
+    { "lenient", FLICK_F_LENIENT },
     { NULL, 0 }
 };
 

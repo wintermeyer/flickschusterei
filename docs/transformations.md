@@ -1,0 +1,175 @@
+# What Flickschusterei removes, and why that is safe
+
+Every step below takes bytes away and leaves the DOM as it was. This file says
+which rule of the HTML parser each step leans on, where the code is, and what
+guards it. The rules are quoted from the
+[HTML Standard, parsing chapter](https://html.spec.whatwg.org/multipage/parsing.html)
+(read on 2026-12-24) and were checked against Blink, Chrome's engine, in
+`third_party/blink/renderer/core/html/parser/` on the `main` branch of the same
+day. All current browsers implement the same algorithm, so what holds for
+Chrome holds for Firefox and Safari.
+
+Two kinds of steps exist:
+
+- **Conforming.** The output is valid HTML. Everything except `lenient`.
+- **Lenient.** The output contains parse errors that the standard tells every
+  parser how to recover from. A validator complains, a browser builds the same
+  tree. Feature `lenient`, on by default.
+
+## Conforming steps
+
+| Step | Feature | Rule it uses |
+|---|---|---|
+| Whitespace collapsed, dropped next to block tags | `whitespace` | rendering, not parsing; `collapse` keeps the DOM exact |
+| Comments removed | `comments` | comments are nodes nobody reads, except hydration markers, which `safe` keeps |
+| `</p>`, `</li>`, `<body>` and friends omitted | `end_tags`, `start_tags` | "Optional tags" in the syntax chapter |
+| `class="a"` becomes `class=a` | `attr_quotes` | unquoted attribute value syntax |
+| `"{&quot;a&quot;:1}"` becomes `'{"a":1}'` | `attr_entities` | the other quote needs no escaping |
+| `&amp;` `&lt;` `&gt;` and quotes decoded | `entities` | see below |
+| CSS, JavaScript, JSON without comments and spare whitespace | `css`, `js`, `json` | their own token rules; nothing is renamed |
+
+### `entities`
+
+A character reference is only needed where the character itself would mean
+something. The tokenizer decides that, and it is strict about very little.
+
+In text (data state), only `<` and `&` are special. `html_tokenizer.cc`,
+`kDataState`: `&` starts a reference, `<` a tag, everything else is emitted.
+So in text:
+
+    &gt;  &quot;  &#39;  &apos;  &#34;  &#x27;  &#x22;   become   >  "  '
+
+`&lt;` and `&amp;` stay in text. Deciding about `&amp;` would need the bytes
+after it, which may be in the next chunk.
+
+In a quoted attribute value, `<` and `>` are ordinary, and so is the quote the
+value is not wrapped in:
+
+    title="a &lt; b &gt; c, it&#39;s"   becomes   title="a < b > c, it's"
+
+`&amp;` becomes `&` where the text after it cannot be read as a reference
+again. The standard's named character reference state has a rule for exactly
+this ("for historical reasons"): inside an attribute, a name without `;` that
+is followed by `=` or a letter or digit is not decoded. `html_entity_parser.cc`
+has the same test. Flickschusterei uses it narrowly:
+
+    href="/w?a=1&amp;b=2"      becomes   href=/w?a=1&b=2     name, then '='
+    title="a &amp; b"          becomes   title="a & b"       no name at all
+    title="&amp;copy; &amp;#39;"   stays                     would become © and '
+
+Code: `decode_refs()` for attributes, `text_refs()` for text. A reference cut
+in two by a chunk boundary waits for its second half (`text_ref_tail()`), so
+the output never depends on how the response was chunked.
+
+## Lenient steps
+
+### Attribute values without quotes
+
+The syntax chapter forbids `"`, `'`, `=`, `<` and `` ` `` in an unquoted value.
+The tokenizer does not care: in the unquoted attribute value state each of
+them is a parse error and is appended to the value. Only whitespace and `>`
+end it, and a value must not start with a quote, because that opens a quoted
+value.
+
+    data-x="a=b"  x="it's"  u="<"    become   data-x=a=b  x=it's  u=<
+    y="a>b"  v="a b"  w="'a"         stay quoted
+
+A trailing slash is harmless: `<a href=/docs/>` has the value `/docs/`, the
+tag is not self-closing. Code: `C_ENDS` in `start_tag()`.
+
+### End tags that the next end tag implies
+
+    <section><div><span>text</span></div></section>
+    <section><div><span>text</section>
+
+For `</section>` the standard says: generate implied end tags, then "pop
+elements from the stack of open elements until an HTML element with the same
+tag name as the token has been popped". Whatever is still open inside the
+section is closed with it. The same sentence stands in the rules for the end
+tags of `address article aside blockquote button center details dialog dir div
+dl fieldset figcaption figure footer header hgroup listing main menu nav ol
+pre search section summary ul`, of `li`, `dd`, `dt`, `p`, `h1` to `h6`, and of
+`td` and `th`.
+
+So an end tag can go when the end tag written after it closes its element
+anyway. The conditions, all checked in `pend_settle()` and `end_tag()`:
+
+1. **Nothing in between.** Text or a start tag after the dropped tag would
+   land inside the element. Dropped comments do not count. Whitespace counts
+   unless `aggressive` mode drops it there anyway.
+2. **The closer is the parent.** Both tags must match the top of the open
+   element stack that Flickschusterei keeps. A stray or misnested end tag
+   fails this test and everything is written as it came.
+3. **Not the same name.** `</div></div>` stays: the parser pops until *a* div
+   is gone, which would be the inner one. For the same reason no heading end
+   tag is dropped before another heading's (`</h2>` closes any of `h1` to
+   `h6`).
+4. **No formatting elements.** `a b big code em font i nobr s small strike
+   strong tt u` are left alone on both sides. The parser reopens them after a
+   misnested end tag ("reconstruct the active formatting elements"), which
+   would change the tree.
+5. **An ordinary closer closes ordinary elements only.** For `</span>`,
+   `</label>`, `</time>` and the like the rule is "any other end tag": walk up
+   the stack, and give up at the first element of the special category. So
+   `<span><time>x</time></span>` loses `</time>`, `<span><div>x</div></span>`
+   keeps `</div>`.
+6. **Nothing with a private rule.** `form`, `template`, `select`, `table` and
+   its parts, `object`, `applet`, `marquee`, `button`, `ol`, `ul`, `noscript`,
+   raw text elements, and SVG or MathML are never dropped. Some of them bound
+   the "in scope" test, some have end tags that do not pop at all (`</form>`
+   removes one node, `</body>` only switches the insertion mode).
+7. **Elements left open inside are remembered.** If `</dd>` was omitted before
+   `</dl>` and `</dl>` is then dropped before an outer `</dd>`, that outer tag
+   would close the inner `dd`. Each waiting tag carries the set of elements
+   still open inside it (`idset`), and the closer must not match any of them.
+8. **`<li>` after a dropped tag.** A start tag `li`, `dd` or `dt` looks for an
+   open item to close, and stops at a special element other than `address`,
+   `div` and `p`. If such an element was dropped inside an item, the item's
+   own end tag is written, not omitted (`is_stopper()`).
+
+A tag that has to stay becomes the closer for the tags before it, so
+`</span></div></div></section>` becomes `</div></section>`.
+
+At the end of the document every waiting tag goes. The standard's last step
+("The end") pops the whole stack; Blink does it in
+`HTMLConstructionSite::ProcessEndOfFile` with `PopAll()`.
+
+Up to 24 tags wait at a time. They are remembered as element ids, not as
+bytes, and `FLICK_SLACK` in `flick.h` covers what a later call may still have
+to write.
+
+## Looked at and left out
+
+| Idea | Why not |
+|---|---|
+| `<!doctypehtml>` | valid recovery, saves 1 byte per page |
+| Closing `}` at the end of a style sheet | CSS closes open blocks at end of input; about 120 bytes on 9 MB |
+| `0.5` to `.5` in CSS | same number token; about 200 bytes on 9 MB |
+| `&amp;` in text | needs lookahead across chunks for about 840 bytes on 9 MB |
+| Dropping `class=""`, as minify-html does | removes an attribute, so `[class]` selectors and scripts can tell |
+| Shortening old doctypes to `<!DOCTYPE html>` | `document.doctype.publicId` changes, and transitional doctypes select limited-quirks mode |
+| `&nbsp;` as a raw character | only right if the response is UTF-8, which the filter cannot know |
+
+The byte counts are regex estimates over the minified test corpus (30 pages,
+9,923,494 bytes before), from before the ideas were dropped.
+
+## How it is tested
+
+- `make test`: 130 hand-written cases, and 30 real pages in four
+  configurations. Input and output are parsed with parse5 and the trees
+  compared. A second pass over the output must change nothing.
+- `node test/soup.mjs`: random strings of tags, text, comments and references,
+  compared as DOM. Rules 3 and 7 came out of the page tests: the first
+  version dropped `</div>` inside a dropped `</footer>` and broke two pages.
+- `make fuzz`: mutated pages; output must not depend on chunking, never grow,
+  never exceed `flick_bound()`, and be the same from C and assembler kernels.
+
+parse5 implements the standard's algorithm, not Blink's code. Where the two
+could differ this file names the Blink source that was read.
+
+## Switching it off
+
+    flickschusterei_lenient off;     # nginx
+    flickschusterei_entities off;
+    FlickschustereiFeatures -lenient -entities     # Apache
+    flickschusterei --disable lenient --disable entities

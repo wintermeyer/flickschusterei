@@ -53,9 +53,12 @@ extern "C" {
 #define FLICK_F_LOWERCASE    0x40000u /* lower-case tag and attribute names */
 #define FLICK_F_ATTR_ENTITIES 0x80000u /* "a &quot;b&quot;" becomes 'a "b"' */
 
-#define FLICK_F_TAG_MASK      0xf00ffu
+#define FLICK_F_ENTITIES    0x100000u /* &amp; &lt; &gt; &quot; &#39; become the character where that is safe */
+#define FLICK_F_LENIENT     0x200000u /* lean on the parser's error recovery, see docs/lenient.md */
+
+#define FLICK_F_TAG_MASK      0x3f00ffu
 #define FLICK_F_DEFAULT       (0x1fffu | FLICK_F_CONTROL | FLICK_F_SORT_ATTRS | FLICK_F_LOWERCASE \
-                             | FLICK_F_ATTR_ENTITIES)
+                             | FLICK_F_ATTR_ENTITIES | FLICK_F_ENTITIES | FLICK_F_LENIENT)
 
 #define FLICK_MAX_KEEP 8
 
@@ -89,6 +92,10 @@ void   flick_destroy(flick *s);
 /* Upper bound of the output of the next flick_feed(s, in, n, out) call;
  * flick_bound(s, 0) is the bound for flick_finish(). */
 size_t flick_bound(const flick *s, size_t n);
+
+/* what a call may write beyond the bytes it was fed and the unfinished tag
+ * carried over: tags and a space that were waiting for the next token */
+#define FLICK_SLACK 256
 
 /* Both return the number of bytes written to out. */
 size_t flick_feed(flick *s, const uint8_t *in, size_t n, uint8_t *out);

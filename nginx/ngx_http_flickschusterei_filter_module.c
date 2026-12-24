@@ -32,7 +32,9 @@
     X(sort_attrs, FLICK_F_SORT_ATTRS) \
     X(sort_class, FLICK_F_SORT_CLASS) \
     X(lowercase, FLICK_F_LOWERCASE) \
-    X(attr_entities, FLICK_F_ATTR_ENTITIES)
+    X(attr_entities, FLICK_F_ATTR_ENTITIES) \
+    X(entities, FLICK_F_ENTITIES) \
+    X(lenient, FLICK_F_LENIENT)
 
 enum {
 #define X(id, f) FLICKSCHUSTEREI_FEAT_##id,
@@ -359,7 +361,7 @@ ngx_http_flickschusterei_body_filter(ngx_http_request_t *r, ngx_chain_t *in)
         }
 
         nl = ngx_http_flickschusterei_get_buf(r, ctx,
-                 flick_bound(ctx->s, size) + (b->last_buf ? 64 + size : 0));
+                 flick_bound(ctx->s, size) + (b->last_buf ? FLICK_SLACK + size : 0));
         if (nl == NULL) {
             return NGX_ERROR;
         }
@@ -374,7 +376,7 @@ ngx_http_flickschusterei_body_filter(ngx_http_request_t *r, ngx_chain_t *in)
         }
 
         if (b->last_buf) {
-            /* flick_bound(s, 0) after the feed is at most 64 + what was fed */
+            /* flick_bound(s, 0) after the feed is at most FLICK_SLACK + what was fed */
             ob->last += flick_finish(ctx->s, ob->last);
             ob->last_buf = 1;
             ctx->done = 1;
