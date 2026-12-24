@@ -158,6 +158,8 @@ export const cases = [
   ['control comment after literal lt', D, '<p>a <<!--flickschusterei:off-->img  src=x>  b', '<p>a <<!--flickschusterei:off-->img  src=x>  b'],
   ['optional tags after literal lt', D, '<<body>img src=x><p>x<</body>img src=x>', '<<body>img src=x><p>x<</body>img src=x>'],
   ['css comment inside end tag', D, '<style>a{}</*x*//style>{}<//**/style>{}</style>', '<style>a{}</**//style>{}<//**/style>{}</style>'],
+  ['css comment after an escaped lt', D, '<style>a{}\\</*x*//style>{}\\//*x*/style>{}</style>', '<style>a{}\\</**//style>{}\\//**/style>{}</style>'],
+  ['pre inside svg keeps whitespace from there on', D, '<p> a  b </p><svg><desc><pre>\n x </pre></desc><style> a { } </style></svg><p> c  d </p>', '<p>a b</p><svg><desc><pre>\n x </pre></desc><style> a { } </style></svg><p> c  d </p>'],
   ['js comment inside end tag', D, '<script>x = a </**//script>/.test(b)</script>', '<script>x=a< /script>/.test(b)</script>'],
   ['attribute name starting with =', D, '<a 0="" =onclick="1">k</a><a x="" =y="1">k</a>', '<a 0="" =onclick="1">k</a><a x="" =y="1">k</a>'],
 ];

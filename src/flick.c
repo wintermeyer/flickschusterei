@@ -519,7 +519,7 @@ js_feed(jsmin *j, const uint8_t *p, const uint8_t *end, uint8_t *o)
         switch (j->st) {
 
         case JS_VERBATIM:
-            memcpy(o, p, (size_t) (end - p));
+            memmove(o, p, (size_t) (end - p));   /* may run in place */
             return o + (end - p);
 
         case JS_CODE: {
@@ -817,6 +817,7 @@ enum {
 
 typedef struct {
     uint8_t st, prev, ws, semi, cmt, q, u, keep_bang, hex;
+    uint8_t esc;   /* the byte really written last, if it was an escaped one */
 } cssmin;
 
 static void
@@ -838,6 +839,7 @@ css_tok(cssmin *s, uint8_t c, uint8_t *o)
         s->cmt = 0;
         /* also keeps "<", "/" and a name from forming an end tag */
         if (!s->ws && (s->prev == '<' || s->prev == '/'
+                       || s->esc == '<' || s->esc == '/'
                        || ((T[s->prev] & T_CSSID) && (T[c] & T_CSSID)))) {
             *o++ = '/'; *o++ = '*'; *o++ = '*'; *o++ = '/';
         }
@@ -862,7 +864,7 @@ css_feed(cssmin *s, const uint8_t *p, const uint8_t *end, uint8_t *o)
 
         switch (s->st) {
         case CS_VERBATIM:
-            memcpy(o, p, (size_t) (end - p));
+            memmove(o, p, (size_t) (end - p));   /* may run in place */
             return o + (end - p);
 
         case CS_CODE:
@@ -872,6 +874,7 @@ css_feed(cssmin *s, const uint8_t *p, const uint8_t *end, uint8_t *o)
             o = css_tok(s, c, o);
             *o++ = c; p++;
             s->prev = c;
+            s->esc = 0;
             if (c == '"' || c == '\'') { s->q = c; s->st = CS_STR; s->u = 0; continue; }
             if (c == '\\') { s->st = CS_ESC; s->u = 0; continue; }
             if (c == '(') {
@@ -893,6 +896,7 @@ css_feed(cssmin *s, const uint8_t *p, const uint8_t *end, uint8_t *o)
             /* an escaped char is part of an identifier, whatever it is */
             *o++ = c; p++;
             s->prev = 'a';
+            s->esc = c;
             if ((c >= '0' && c <= '9') || (LOW[c] >= 'a' && LOW[c] <= 'f')) {
                 s->st = CS_HEX;
                 s->hex = 1;
@@ -1794,10 +1798,14 @@ static void
 start_effects(flick *s, int id, unsigned fl, uint16_t key, int self_close,
               int stype, int css_ok)
 {
-    /* <pre> inside <svg> is an error that throws the parser back into HTML */
+    /*
+     * <pre> inside <svg> throws the parser back into HTML, unless it stands
+     * in <desc>, <title> or a MathML text element. We cannot tell which, so
+     * the rest of the document keeps its whitespace, and everything up to
+     * the end of the foreign element stays as untouched as foreign content.
+     */
     if (s->foreign_depth && (fl & EF_PRE)) {
-        s->foreign_depth = 0;
-        s->nisland = 0;
+        s->pre_depth++;
         s->stack_broken = 1;
     }
     if (s->foreign_depth) {
