@@ -1,0 +1,104 @@
+/*
+ * flick - streaming HTML flickschusterei core.
+ *
+ * A single-pass, constant-memory HTML minifier meant to sit inside a web
+ * server's output filter chain. No dependencies beyond libc.
+ *
+ * Contract: for every call the output is never longer than
+ * flick_bound(s, n), so the caller sizes one buffer and the core writes
+ * without bounds checks.
+ */
+#ifndef FLICK_H
+#define FLICK_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define FLICK_VERSION "0.1.0"
+
+/* whitespace modes */
+#define FLICK_WS_OFF        0  /* text untouched */
+#define FLICK_WS_COLLAPSE   1  /* runs of whitespace become one space */
+#define FLICK_WS_AGGRESSIVE 2  /* collapse, and drop whitespace next to block-level tags */
+
+/* comment modes */
+#define FLICK_COMMENTS_KEEP 0
+#define FLICK_COMMENTS_SAFE 1  /* drop "<!-- prose -->", keep marker-style comments */
+#define FLICK_COMMENTS_ALL  2
+
+/* feature flags */
+#define FLICK_F_ATTR_QUOTES   0x0001u /* class="a" -> class=a */
+#define FLICK_F_ATTR_EMPTY    0x0002u /* alt="" -> alt */
+#define FLICK_F_ATTR_BOOL     0x0004u /* disabled="disabled" -> disabled */
+#define FLICK_F_ATTR_DEFAULT  0x0008u /* drop type=text/javascript, type=text/css */
+#define FLICK_F_ATTR_CLASS    0x0010u /* collapse whitespace inside class="" */
+#define FLICK_F_ATTR_CSS      0x0020u /* minify style="" */
+#define FLICK_F_ATTR_JS       0x0040u /* minify on*="" handlers */
+#define FLICK_F_SELF_CLOSE    0x0080u /* <br /> -> <br> */
+#define FLICK_F_END_TAGS      0x0100u /* omit optional end tags */
+#define FLICK_F_START_TAGS    0x0200u /* omit optional <html>, <head>, <body>, <tbody> */
+#define FLICK_F_CSS           0x0400u /* minify <style> */
+#define FLICK_F_JS            0x0800u /* minify <script> */
+#define FLICK_F_JSON          0x1000u /* minify JSON <script> blocks */
+#define FLICK_F_KEEP_NEWLINES 0x2000u /* collapsed whitespace keeps a newline if it had one */
+#define FLICK_F_KEEP_BANG     0x4000u /* keep / *! ... * / comments in CSS and JS */
+#define FLICK_F_CONTROL       0x8000u /* honour <!--flickschusterei:off--> / <!--flickschusterei:on--> */
+
+#define FLICK_F_SORT_ATTRS   0x10000u /* attributes in alphabetical order (helps gzip/brotli) */
+#define FLICK_F_SORT_CLASS   0x20000u /* class names in alphabetical order */
+#define FLICK_F_LOWERCASE    0x40000u /* lower-case tag and attribute names */
+#define FLICK_F_ATTR_ENTITIES 0x80000u /* "a &quot;b&quot;" becomes 'a "b"' */
+
+#define FLICK_F_TAG_MASK      0xf00ffu
+#define FLICK_F_DEFAULT       (0x1fffu | FLICK_F_CONTROL | FLICK_F_SORT_ATTRS | FLICK_F_LOWERCASE \
+                             | FLICK_F_ATTR_ENTITIES)
+
+#define FLICK_MAX_KEEP 8
+
+typedef struct {
+    uint32_t    flags;
+    uint8_t     whitespace;
+    uint8_t     comments;
+    uint32_t    max_tag;                 /* bytes buffered for one tag before it is passed verbatim */
+    uint8_t     nkeep;                   /* comment prefixes that are always kept */
+    uint8_t     keep_len[FLICK_MAX_KEEP];
+    const char *keep[FLICK_MAX_KEEP];      /* not copied, must outlive the stream */
+} flick_cfg;
+
+typedef struct flick flick;
+
+void   flick_global_init(void);            /* idempotent; call once at server start */
+
+/*
+ * The inner loops exist in C and in assembler (see flick_dsp.h); the best one
+ * for the CPU is chosen in flick_global_init(). flick_set_cpu() narrows the
+ * choice to the given FLICK_CPU_* flags, 0 meaning plain C. For tests and
+ * benchmarks; not thread-safe. Both return the flags now in use.
+ */
+unsigned flick_cpu(void);
+unsigned flick_set_cpu(unsigned flags);
+void   flick_cfg_default(flick_cfg *cfg);
+
+flick   *flick_create(const flick_cfg *cfg);
+void   flick_destroy(flick *s);
+
+/* Upper bound of the output of the next flick_feed(s, in, n, out) call;
+ * flick_bound(s, 0) is the bound for flick_finish(). */
+size_t flick_bound(const flick *s, size_t n);
+
+/* Both return the number of bytes written to out. */
+size_t flick_feed(flick *s, const uint8_t *in, size_t n, uint8_t *out);
+size_t flick_finish(flick *s, uint8_t *out);
+
+/* 1 once the stream fell back to pass-through (out of memory). */
+int    flick_degraded(const flick *s);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

@@ -1,0 +1,139 @@
+// Canonical form of a parsed document, used to prove that minified and
+// original HTML build the same DOM.
+import { parse } from 'parse5';
+import * as acorn from 'acorn';
+import * as csstree from 'css-tree';
+
+const BOOL = new Set(('allowfullscreen async autofocus autoplay checked controls default defer ' +
+  'disabled formnovalidate hidden inert ismap itemscope loop multiple muted nomodule novalidate ' +
+  'open playsinline readonly required reversed selected').split(' '));
+const JS_MIME = new Set(['text/javascript', 'application/javascript']);
+const JS_TYPES = new Set(['', 'module', 'text/javascript', 'application/javascript',
+  'text/ecmascript', 'application/ecmascript', 'application/x-javascript', 'text/jscript',
+  'text/livescript', 'text/x-javascript']);
+const JSON_TYPES = new Set(['application/json', 'application/ld+json', 'importmap', 'speculationrules']);
+const WS = /[ \t\n\f\r]+/g;
+
+const strip = (k, v) => (k === 'start' || k === 'end' ? undefined : v);
+
+export function jsCanon(src, module) {
+  for (const sourceType of module ? ['module'] : ['script', 'module']) {
+    try {
+      return 'ast:' + JSON.stringify(acorn.parse(src, { ecmaVersion: 'latest', sourceType,
+        allowReturnOutsideFunction: true, allowHashBang: true }), strip);
+    } catch { /* next */ }
+  }
+  try {
+    const out = [];
+    for (const t of acorn.tokenizer(src, { ecmaVersion: 'latest' })) {
+      out.push(t.type.label + ':' + (t.value && t.value.pattern ? t.value.pattern + '/' + t.value.flags : t.value));
+    }
+    return 'tok:' + out.join('\u0001');
+  } catch { /* not JS we can judge */ }
+  return 'raw:' + src;
+}
+
+// Token stream without whitespace and comments; a ";" right before "}" or
+// at the very end carries no meaning either.
+export function cssCanon(src) {
+  const out = [];
+  try {
+    csstree.tokenize(src, (type, start, end) => {
+      const name = csstree.tokenNames[type];
+      if (name === 'whitespace-token' || name === 'comment-token') return;
+      const t = src.slice(start, end);
+      if (t === '}' && out[out.length - 1] === ';') out.pop();
+      out.push(t);
+    });
+  } catch {
+    return src;
+  }
+  if (out[out.length - 1] === ';') out.pop();
+  return out.join('\u0001');
+}
+
+function attrs(node) {
+  const tag = node.tagName;
+  const out = {};
+  for (const a of node.attrs) {
+    const name = (a.prefix ? a.prefix + ':' : '') + a.name;
+    if (name in out) continue;
+    let v = a.value;
+    const lv = v.trim().toLowerCase();
+    if (name === 'class') v = v.split(WS).filter(Boolean).sort().join(' ');
+    else if (name === 'style') v = cssCanon(v);
+    else if (/^on./.test(name) && name !== 'open') v = jsCanon(v, false);
+    else if (BOOL.has(name) && lv === name) v = '';
+    else if (name === 'type' && tag === 'script' && JS_MIME.has(lv)) continue;
+    else if (name === 'language' && tag === 'script' && lv === 'javascript') continue;
+    else if (name === 'type' && (tag === 'style' || tag === 'link') && lv === 'text/css') continue;
+    out[name] = v;
+  }
+  return Object.keys(out).sort().map((k) => [k, out[k]]);
+}
+
+// mode: 'collapse' keeps every whitespace run as one space, 'aggressive'
+// additionally ignores leading/trailing whitespace of text nodes.
+export function canon(html, mode) {
+  const doc = parse(html, { scriptingEnabled: false });
+  const walk = (node, pre) => {
+    if (node.nodeName === '#documentType') return ['!', node.name, node.publicId, node.systemId];
+    const tag = node.tagName;
+    const kids = [];
+    let text = null;
+    const flush = () => {
+      if (text === null) return;
+      let t = text;
+      text = null;
+      if (tag === 'script') {
+        const ty = (node.attrs.find((a) => a.name === 'type')?.value ?? '').trim().toLowerCase();
+        if (JS_TYPES.has(ty)) { t = jsCanon(t, ty === 'module'); if (/^ast:\{"type":"Program","body":\[\],/.test(t)) t = ''; }
+        else if (JSON_TYPES.has(ty)) { try { t = JSON.stringify(JSON.parse(t)); } catch { /* keep */ } }
+      } else if (tag === 'style') {
+        const ty = (node.attrs.find((a) => a.name === 'type')?.value ?? '').trim().toLowerCase();
+        if (ty === '' || ty === 'text/css') t = cssCanon(t);
+      } else if (tag === 'title' && node.namespaceURI === 'http://www.w3.org/1999/xhtml') {
+        t = t.replace(WS, ' ').trim();
+      } else if (!pre && mode !== 'exact') {
+        t = t.replace(WS, ' ');
+        if (mode === 'aggressive') t = t.trim();
+      }
+      if (t !== '') kids.push(t);
+    };
+    const childPre = pre || tag === 'pre' || tag === 'textarea' || tag === 'listing' ||
+      tag === 'xmp' || tag === 'plaintext' || tag === 'iframe' || tag === 'noembed' || tag === 'noframes';
+    const list = (tag === 'template' && node.content) ? node.content.childNodes : (node.childNodes || []);
+    for (const c of list) {
+      if (c.nodeName === '#comment') continue;
+      if (c.nodeName === '#text') { text = (text ?? '') + c.value; continue; }
+      flush();
+      kids.push(walk(c, childPre));
+    }
+    flush();
+    return tag ? [tag, attrs(node), kids] : ['#doc', kids];
+  };
+  return walk(doc, false);
+}
+
+export function firstDiff(a, b, path = '') {
+  if (typeof a !== typeof b || Array.isArray(a) !== Array.isArray(b)) {
+    return `${path}: ${JSON.stringify(a)?.slice(0, 300)}  !=  ${JSON.stringify(b)?.slice(0, 300)}`;
+  }
+  if (!Array.isArray(a)) {
+    if (a === b) return null;
+    if (typeof a !== 'string') return `${path}: ${a} != ${b}`;
+    let i = 0;
+    while (i < a.length && a[i] === b[i]) i++;
+    return `${path}: …${JSON.stringify(a.slice(Math.max(0, i - 60), i + 120))}  !=  …${JSON.stringify(b.slice(Math.max(0, i - 60), i + 120))}`;
+  }
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i++) {
+    const label = Array.isArray(a[i]) && a[i].length === 3 && typeof a[i][0] === 'string' ? a[i][0] : i;
+    const d = firstDiff(a[i], b[i], `${path}/${label}`);
+    if (d) return d;
+  }
+  if (a.length !== b.length) {
+    return `${path}: length ${a.length} != ${b.length}; extra ${JSON.stringify((a.length > b.length ? a : b)[n])?.slice(0, 300)}`;
+  }
+  return null;
+}

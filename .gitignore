@@ -1,0 +1,5 @@
+build/
+test/corpus/
+test/node_modules/
+bench/node_modules/
+apache/mod_flickschusterei.so
