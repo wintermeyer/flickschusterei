@@ -45,6 +45,28 @@ for (const [a, b, same] of [
   ['a=true', 'a=!1', false],
 ]) if ((jsCanon(a, false) === jsCanon(b, false)) !== same) { console.log(`FAIL the comparison is wrong about ${b}`); bad++; }
 
+// Scripts made to cost time or memory. Each has to be done at once.
+const BIG = 1000000;
+const many = (n, f) => Array.from({ length: n }, (_, i) => f(i));
+const wrap = (n, open, inner, close) => open.repeat(n) + inner + close.repeat(n);
+const names = many(60000, (i) => `v${i.toString(16)}`);
+const LETTERS = [...'etanbcdfghijklmopqrsuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'];
+const short = LETTERS.flatMap((a) => LETTERS.map((b) => `${a}${b}1`));
+for (const [name, src] of Object.entries({
+  'a string in nested parameters': `x=${wrap(60, '(a=', `"${'x'.repeat(BIG)}"`, ')=>1')}`,
+  'a template in nested parameters': `x=${wrap(60, '(a=', `\`${'x'.repeat(BIG)}\``, ')=>1')}`,
+  'many names in deep blocks': `function f(${names}){${wrap(240, '{', names.join(';'), '}')}}`,
+  'one name in deep blocks': `function f(a){${wrap(240, '{', 'a;'.repeat(BIG / 3), '}')}}`,
+  'all short names taken': `${LETTERS.join(';')};${short.join(';')};${'(q=>q);'.repeat(BIG / 7)}`,
+  'many small scripts': 'f(function(first){return first})</script><script>'.repeat(BIG / 50),
+})) {
+  const t0 = performance.now();
+  runAll(BIN, ['--level', 'max'], [`<script>${src}</script>`]);
+  const s = (performance.now() - t0) / 1000;
+  if (s > 2) { console.log(`FAIL ${name}: ${s.toFixed(1)} s`); bad++; }
+  if (process.env.VERBOSE) console.log(`${name}: ${s.toFixed(2)} s`);
+}
+
 const real = [];
 const root = new URL('./', import.meta.url).pathname;
 for (const f of readdirSync(`${root}node_modules`, { recursive: true })) {

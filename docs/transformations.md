@@ -123,7 +123,8 @@ in all scopes that use them. These keep their names:
   and a `var`, where the scope depends on old rules.
 
 A script stays as it is if it has `eval`, `with`, an HTML comment or an escaped name, if
-it nests deeper than 256 levels, or if the parser does not understand it. A script
+it nests deeper than 256 levels, if it costs 20 times as much work as any real script
+(`spend()`, against scripts written to stall a server), or if the parser does not understand it. A script
 with a syntax error keeps the error.
 
 ### Shorter statements: `js_syntax`

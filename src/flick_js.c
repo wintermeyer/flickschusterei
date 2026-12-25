@@ -103,7 +103,8 @@ typedef struct {
     int            err, depth;
     uint32_t       sole;       /* the end of a parenthesis that was a whole operand, or 0 */
     int            arrow;      /* the expression just read ended in an arrow function */
-    uint32_t       work, undefs;   /* counters */
+    uint32_t       undefs;     /* counts */
+    uint64_t       work;       /* see spend() */
     uint8_t        syntax, simple;   /* simple: the last statement was one without parts */
     uint8_t        module, noin, in_async, in_gen, exporting;
     uint32_t       scope;
@@ -126,6 +127,23 @@ fail(js_t *j)
     j->err = 1;
     j->l.t = T_EOF;
     j->l.w = W_NONE;
+}
+
+/*
+ * A script can be written to make us slow: arrow functions in the parameters of
+ * arrow functions, names that share a hash, many blocks around many names. So
+ * every loop that is not plainly linear pays for its steps, and a script that
+ * costs far more than any real one stays as it is.
+ */
+#ifndef WORK
+#define WORK 40   /* steps per byte */
+#endif
+
+static void
+spend(js_t *j, uint32_t steps)
+{
+    j->work += steps;
+    if (j->work > (uint64_t) WORK * j->n + 1000) fail(j);
 }
 
 /* room for one more element; 0 if there is no memory */
@@ -169,7 +187,7 @@ name_of(js_t *j, const uint8_t *s, uint32_t len)
         j->ntabsize = size;
     }
     slot = &j->ntab[h & (j->ntabsize - 1)];
-    for (i = *slot; i != NONE; i = j->names[i].next)
+    for (i = *slot; i != NONE && !j->err; i = j->names[i].next, spend(j, 1))
         if (j->names[i].hash == h && j->names[i].len == len && !memcmp(j->names[i].s, s, len)) return i;
     if (!ROOM(j, names)) return 0;
     i = j->nnames++;
@@ -233,14 +251,12 @@ odd_line(const uint8_t *p, const uint8_t *e)
 }
 
 static void
-next(js_t *j)
+scan(js_t *j)
 {
     const uint8_t *s = j->s;
     uint32_t       p = j->l.p, n = j->n;
     uint8_t        c, d, e;
 
-    /* going back for the parameters of nested arrow functions adds up */
-    if (++j->work > 8 * j->n + 1000) fail(j);
     if (j->err) return;
     j->l.before = p;
     j->l.nl = p == 0;
@@ -378,6 +394,16 @@ next(js_t *j)
     fail(j);
 }
 
+static void
+next(js_t *j)
+{
+    uint32_t from = j->l.p;
+
+    scan(j);
+    if (j->l.p > from) spend(j, j->l.p - from);
+    spend(j, 1);
+}
+
 /* the token before was a slash where an operand belongs */
 static void
 regex(js_t *j)
@@ -395,6 +421,7 @@ regex(js_t *j)
     if (p >= j->n) { fail(j); return; }
     p++;
     while (p < j->n && id_byte(s[p])) p++;
+    spend(j, p - j->l.ts);
     j->l.p = p;
     next(j);
 }
@@ -531,6 +558,7 @@ template(js_t *j)
         while (p < j->n && s[p] != '`' && !(s[p] == '$' && p + 1 < j->n && s[p + 1] == '{'))
             p += 1 + (s[p] == '\\');
         if (p >= j->n) { fail(j); return; }
+        spend(j, p - j->l.p);
         if (s[p] == '`') {
             j->l.p = p + 1;
             next(j);
@@ -1542,11 +1570,11 @@ done:
 typedef struct { pair_t *a; uint32_t n, size; } map_t;
 
 static uint32_t
-map_slot(const map_t *m, uint32_t a, uint32_t b)
+map_slot(js_t *j, const map_t *m, uint32_t a, uint32_t b)
 {
     uint32_t h = a * 0x9e3779b1u ^ b * 0x85ebca77u;
 
-    for (h ^= h >> 15; ; h++) {
+    for (h ^= h >> 15; ; h++, spend(j, 1)) {
         const pair_t *x = &m->a[h & (m->size - 1)];
 
         if (!x->v || (x->a == a && x->b == b)) return h & (m->size - 1);
@@ -1555,9 +1583,9 @@ map_slot(const map_t *m, uint32_t a, uint32_t b)
 
 /* the value of (a, b), or NONE */
 static uint32_t
-map_get(const map_t *m, uint32_t a, uint32_t b)
+map_get(js_t *j, const map_t *m, uint32_t a, uint32_t b)
 {
-    return m->size ? m->a[map_slot(m, a, b)].v - 1 : NONE;
+    return m->size ? m->a[map_slot(j, m, a, b)].v - 1 : NONE;
 }
 
 /* 1 if (a, b) is new */
@@ -1573,12 +1601,12 @@ map_add(js_t *j, map_t *m, uint32_t a, uint32_t b, uint32_t v)
         big.size = m->size ? m->size * 2 : 256;
         big.a = calloc(big.size, sizeof(*big.a));
         if (!big.a) { fail(j); return 0; }
-        for (i = 0; i < m->size; i++)
-            if (m->a[i].v) big.a[map_slot(&big, m->a[i].a, m->a[i].b)] = m->a[i];
+        for (i = 0; i < m->size && !j->err; i++)
+            if (m->a[i].v) big.a[map_slot(j, &big, m->a[i].a, m->a[i].b)] = m->a[i];
         free(m->a);
         *m = big;
     }
-    i = map_slot(m, a, b);
+    i = map_slot(j, m, a, b);
     if (m->a[i].v) return 0;
     m->a[i].a = a; m->a[i].b = b; m->a[i].v = v + 1;
     m->n++;
@@ -1620,7 +1648,7 @@ resolve(js_t *j, map_t *decl, map_t *seen)
     for (i = 0; i < j->ndecls && !j->err; i++) {
         decl_t *d = &j->decls[i];
 
-        if (map_get(decl, d->scope, d->name) != NONE) continue;
+        if (map_get(j, decl, d->scope, d->name) != NONE) continue;
         y = new_symbol(j, d->name, d->scope);
         if (j->err) return;
         map_add(j, decl, d->scope, d->name, y);
@@ -1634,17 +1662,17 @@ resolve(js_t *j, map_t *decl, map_t *seen)
         /* a parameter and a "var" next to a default value are two variables with
            one name; with "let" or "const" that is an error, and has to stay one */
         if (j->scopes[d->scope].kind >= S_BODY
-            && map_get(decl, j->scopes[d->scope].parent, d->name) != NONE) j->names[d->name].pinned = 1;
+            && map_get(j, decl, j->scopes[d->scope].parent, d->name) != NONE) j->names[d->name].pinned = 1;
         if (!d->var) continue;
         /* "catch (e) { var e }" are two variables, too */
-        for (k = d->from; k != d->scope; k = j->scopes[k].parent)
-            if (map_get(decl, k, d->name) != NONE) j->names[d->name].pinned = 1;
+        for (k = d->from; k != d->scope && !j->err; k = j->scopes[k].parent, spend(j, 1))
+            if (map_get(j, decl, k, d->name) != NONE) j->names[d->name].pinned = 1;
     }
     for (i = 0; i < j->nuses && !j->err; i++) {
         use_t *u = &j->uses[i];
 
-        for (k = u->scope; k != NONE; k = j->scopes[k].parent) {
-            u->sym = map_get(decl, k, u->name);
+        for (k = u->scope; k != NONE && !j->err; k = j->scopes[k].parent, spend(j, 1)) {
+            u->sym = map_get(j, decl, k, u->name);
             if (u->sym != NONE) break;
         }
         if (u->sym == NONE) {
@@ -1654,7 +1682,9 @@ resolve(js_t *j, map_t *decl, map_t *seen)
         }
         j->syms[u->sym].uses++;
         for (k = u->scope; k != j->syms[u->sym].scope; k = j->scopes[k].parent) {
-            if (!map_add(j, seen, k, u->sym, 0)) break;
+            /* these take the most memory */
+            if (j->nlinks > j->n / 2 + 1000) fail(j);
+            if (j->err || !map_add(j, seen, k, u->sym, 0)) break;
             if (!ROOM(j, links)) return;
             j->links[j->nlinks].sym = u->sym;
             j->links[j->nlinks].next = j->scopes[k].through;
@@ -1731,9 +1761,10 @@ assign_names(js_t *j, map_t *taken)
             uint32_t c;
 
             do {
-                c = candidate(k++);
+                spend(j, 1);
+                c = j->err ? 0 : candidate(k++);
                 if (!c) { fail(j); break; }
-            } while (map_get(taken, NONE, c) != NONE || map_get(taken, s, c) != NONE);
+            } while (map_get(j, taken, NONE, c) != NONE || map_get(j, taken, s, c) != NONE);
             j->syms[r[i]].renamed = c != j->syms[r[i]].fin;
             j->syms[r[i]].fin = c;
         }
