@@ -52,7 +52,16 @@ const wrap = (n, open, inner, close) => open.repeat(n) + inner + close.repeat(n)
 const names = many(60000, (i) => `v${i.toString(16)}`);
 const LETTERS = [...'etanbcdfghijklmopqrsuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'];
 const short = LETTERS.flatMap((a) => LETTERS.map((b) => `${a}${b}1`));
+// names whose place in the hash table is the same, as map_slot() computes it
+const colliding = [];
+for (const a of LETTERS) for (const b of LETTERS) for (const c of LETTERS) for (const d of LETTERS) {
+  const v = [a, b, c, d].reduce((n, x, i) => n | x.charCodeAt(0) << (8 * i), 0);
+  let h = Math.imul(-1, 0x9e3779b1) ^ Math.imul(v, 0x85ebca77);
+  h ^= h >>> 15;
+  if ((h & 0x3ffff) < 4000) colliding.push(a + b + c + d);
+}
 for (const [name, src] of Object.entries({
+  'names that collide': `function f(first){return first}${colliding.join(';')}`,
   'a string in nested parameters': `x=${wrap(60, '(a=', `"${'x'.repeat(BIG)}"`, ')=>1')}`,
   'a template in nested parameters': `x=${wrap(60, '(a=', `\`${'x'.repeat(BIG)}\``, ')=>1')}`,
   'many names in deep blocks': `function f(${names}){${wrap(240, '{', names.join(';'), '}')}}`,

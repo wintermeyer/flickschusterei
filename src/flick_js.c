@@ -1577,7 +1577,8 @@ map_slot(js_t *j, const map_t *m, uint32_t a, uint32_t b)
     for (h ^= h >> 15; ; h++, spend(j, 1)) {
         const pair_t *x = &m->a[h & (m->size - 1)];
 
-        if (!x->v || (x->a == a && x->b == b)) return h & (m->size - 1);
+        /* without a budget any place will do: nobody uses it then */
+        if (j->err || !x->v || (x->a == a && x->b == b)) return h & (m->size - 1);
     }
 }
 
@@ -1585,7 +1586,9 @@ map_slot(js_t *j, const map_t *m, uint32_t a, uint32_t b)
 static uint32_t
 map_get(js_t *j, const map_t *m, uint32_t a, uint32_t b)
 {
-    return m->size ? m->a[map_slot(j, m, a, b)].v - 1 : NONE;
+    uint32_t i = m->size ? map_slot(j, m, a, b) : 0;
+
+    return m->size && !j->err ? m->a[i].v - 1 : NONE;
 }
 
 /* 1 if (a, b) is new */
@@ -1594,6 +1597,7 @@ map_add(js_t *j, map_t *m, uint32_t a, uint32_t b, uint32_t v)
 {
     uint32_t i;
 
+    if (j->err) return 0;
     if (m->n * 2 >= m->size) {
         map_t big;
 
@@ -1607,7 +1611,7 @@ map_add(js_t *j, map_t *m, uint32_t a, uint32_t b, uint32_t v)
         *m = big;
     }
     i = map_slot(j, m, a, b);
-    if (m->a[i].v) return 0;
+    if (j->err || m->a[i].v) return 0;
     m->a[i].a = a; m->a[i].b = b; m->a[i].v = v + 1;
     m->n++;
     return 1;
