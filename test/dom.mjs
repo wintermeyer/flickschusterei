@@ -27,9 +27,11 @@ function memo(f) {
   };
 }
 
-// "\u002F" and "/" are the same string, only its spelling in the source differs
+// "\u002F" and "/" are the same string, only its spelling in the source differs.
+// So do {"a":1} and {a:1}.
 function strip(k, v) {
   const spelling = k === 'raw' && this.type === 'Literal' && typeof this.value === 'string';
+  if (k === 'key' && !this.computed && v && (v.type === 'Identifier' || v.type === 'Literal')) return String(v.name ?? v.value);
   if (k === 'directive') return v?.replace(/\\u002f/gi, '/');
   return k === 'start' || k === 'end' || spelling ? undefined : v;
 }
@@ -46,6 +48,7 @@ export const jsCanon = memo((src, module) => {
     for (const t of acorn.tokenizer(src, { ecmaVersion: 'latest' })) {
       out.push(t.type.label + ':' + (t.value && t.value.pattern ? t.value.pattern + '/' + t.value.flags : t.value));
     }
+    for (let i = 1; i < out.length; i++) if (out[i].startsWith(':')) out[i - 1] = out[i - 1].replace(/^(string|name):/, 'key:');
     return 'tok:' + out.join('\u0001');
   } catch { /* not JS we can judge */ }
   return 'raw:' + src;

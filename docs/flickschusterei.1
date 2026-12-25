@@ -11,9 +11,10 @@ flickschusterei \- minify HTML files or a pipe
 .B flickschusterei \-ri
 .RI [ OPTION ]... " DIRECTORY" ...
 .SH DESCRIPTION
-Removes from HTML what a browser does not need: comments, spare whitespace,
-quotes, optional tags.
-Inline CSS, JavaScript and JSON are minified too; nothing is renamed.
+Removes from HTML what a browser does not need.
+By default that is comments and repeated whitespace in text; everything else
+stays as it is.
+Higher levels also shorten tags, inline CSS, JavaScript and JSON.
 .PP
 With no
 .IR FILE ,
@@ -58,9 +59,21 @@ Write nothing, only show what would be saved.
 .BR \-v ", " \-\-verbose
 Show the sizes on standard error.
 .TP
+.BR \-l ", " \-\-level =\fILEVEL\fR
+.B safe
+(default) removes comments and repeated whitespace in text,
+.B standard
+all that leaves valid HTML and the same DOM,
+.B max
+also whitespace next to block elements, end tags that the parser closes anyway,
+and the quotes of object keys in scripts.
+.B none
+starts with everything off.
+The options below change single points of the level, in any order.
+.TP
 .BR \-w ", " \-\-whitespace =\fIMODE\fR
 .B aggressive
-(default) drops whitespace between block elements,
+drops whitespace between block elements,
 .B collapse
 keeps one space everywhere,
 .B off
@@ -68,7 +81,7 @@ keeps all of it.
 .TP
 .BR \-c ", " \-\-comments =\fIMODE\fR
 .B safe
-(default) keeps conditional comments and the markers that React, Vue and
+keeps conditional comments and the markers that React, Vue and
 Svelte need,
 .B all
 removes every comment,
@@ -83,9 +96,6 @@ Keep comments that start with
 Switch a single feature.
 .B \-\-help
 lists them.
-.TP
-.B \-\-none
-Start with everything off.
 .TP
 .BR \-\-max\-tag =\fIBYTES\fR
 Leave tags longer than this alone (default 262144).
@@ -105,6 +115,7 @@ for wrong usage.
 .SH EXAMPLES
 .nf
 flickschusterei index.html > index.min.html
+flickschusterei \-l max index.html > index.min.html
 curl \-s https://example.com/ | flickschusterei | gzip > page.html.gz
 flickschusterei \-rn public/
 flickschusterei \-riv public/
@@ -115,8 +126,8 @@ Input is HTML in UTF-8 or another encoding that contains ASCII.
 UTF-16 is refused.
 XHTML is not HTML; do not feed it files that an XML parser will read.
 .PP
-The output leans on the error recovery that the HTML standard prescribes, so a
+At level
+.B max
+the output leans on the error recovery that the HTML standard prescribes, so a
 validator will complain.
-Use
-.B \-\-disable=lenient
-for output that validates as well as the input did.
+The other levels leave a page as valid as it was.

@@ -1,13 +1,12 @@
-// What `entities` and `lenient` buy and what they cost: corpus totals with
-// each of them switched off, and the time the core needs.
+// What the levels and the bolder features buy and what they cost: corpus
+// totals and the time the core needs.
 import { files, minify, ms, num, sizes, time, total } from './run.mjs';
 
-const off = (...names) => names.flatMap((n) => ['--disable', n]);
 const configs = [
-  ['defaults', []],
-  ['without `lenient`', off('lenient')],
-  ['without `entities`', off('entities')],
-  ['without both', off('lenient', 'entities')],
+  ['`safe`', []],
+  ['`standard`', ['--level', 'standard']],
+  ['`max`', ['--level', 'max']],
+  ...['js_rewrite', 'lenient', 'entities'].map((f) => [`\`max\` without \`${f}\``, ['--level', 'max', '--disable', f.replace('_', '-')]]),
 ];
 
 const times = time(configs.map(([, args]) => args));

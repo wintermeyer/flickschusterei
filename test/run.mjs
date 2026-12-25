@@ -38,17 +38,19 @@ if (!process.env.SHARD) {
   const tin = sum('tin'), tout = sum('tout'), failures = sum('failed');
   const bad = failures || sum('passed') !== cases.length || sum('files') !== pages.length;
   console.log(`cases: ${sum('passed')} of ${cases.length} passed`);
-  if (pages.length) console.log(`corpus: ${sum('files')} files, ${tin} -> ${tout} bytes (${(100 - 100 * tout / tin).toFixed(1)} % smaller)`);
+  if (pages.length) console.log(`corpus: ${sum('files')} files, ${tin} -> ${tout} bytes at level max (${(100 - 100 * tout / tin).toFixed(1)} % smaller)`);
   console.log(bad ? `${failures} FAILURES` : 'all good');
   process.exit(bad ? 1 : 0);
 }
 
 const [shard, shards] = process.env.SHARD.split('/').map(Number);
+const MAX = ['--level', 'max'];
 const mine = (_, i) => i % shards === shard;
 let failed = 0, passed = 0;
 const fail = (msg) => { failed++; console.log('FAIL ' + (msg.length > 1500 ? msg.slice(0, 1500) + ' …' : msg)); };
 
-for (const [name, args, input, expected] of cases.filter(mine)) {
+for (const [name, extra, input, expected] of cases.filter(mine)) {
+  const args = [...MAX, ...extra];   // the last level counts
   const src = Buffer.from(input, 'utf8');
   let ok = true;
   for (const chunk of [0, 1, 2, 3, 5, 13, -1]) {
@@ -65,10 +67,11 @@ for (const [name, args, input, expected] of cases.filter(mine)) {
 
 const files = pages.filter(mine);
 const variants = [
-  ['default', [], 'aggressive'],
-  ['collapse', ['--whitespace', 'collapse'], 'collapse'],
-  ['all-comments', ['--comments', 'all', '--enable', 'keep-newlines'], 'aggressive'],
-  ['tags-only', ['--whitespace', 'off', '--disable', 'js', '--disable', 'css', '--disable', 'json'], 'exact'],
+  ['max', MAX, 'aggressive'],
+  ['standard', ['--level', 'standard'], 'collapse'],
+  ['safe', [], 'collapse'],
+  ['all-comments', [...MAX, '--comments', 'all', '--enable', 'keep-newlines'], 'aggressive'],
+  ['tags-only', [...MAX, '--whitespace', 'off', '--disable', 'js', '--disable', 'css', '--disable', 'json'], 'exact'],
 ];
 let tin = 0, tout = 0;
 for (const f of files) {
@@ -100,7 +103,7 @@ for (const f of files) {
       const d = firstDiff(original(mode, js), canon(out.toString('utf8'), mode, js));
       if (d) fail(`${label}: DOM${js ? ' with scripting' : ''} differs at ${d}`);
     }
-    if (vname === 'default') { tin += src.length; tout += out.length; }
+    if (vname === 'max') { tin += src.length; tout += out.length; }
   }
 }
 console.log(JSON.stringify({ failed, passed, files: files.length, tin, tout }));

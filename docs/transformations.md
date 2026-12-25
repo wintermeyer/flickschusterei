@@ -11,10 +11,11 @@ Chrome holds for Firefox and Safari.
 
 Two kinds of steps exist:
 
-- **Conforming.** The output is valid HTML. Everything except `lenient`.
+- **Conforming.** The output is valid HTML. Everything except `lenient`; level
+  `standard` has all of these but `js_rewrite` and `aggressive` whitespace.
 - **Lenient.** The output contains parse errors that the standard tells every
   parser how to recover from. A validator complains, a browser builds the same
-  tree. Feature `lenient`, on by default.
+  tree. Feature `lenient`, on at level `max`.
 
 ## Conforming steps
 
@@ -26,6 +27,7 @@ Two kinds of steps exist:
 | `class="a"` becomes `class=a` | `attr_quotes` | unquoted attribute value syntax |
 | `"{&quot;a&quot;:1}"` becomes `'{"a":1}'` | `attr_entities` | the other quote needs no escaping |
 | `&amp;` `&gt;` and quotes decoded | `entities` | see below |
+| `{"a":1}` becomes `{a:1}`, `\u002F` becomes `/` | `js_rewrite` | see below; level `max` |
 | CSS, JavaScript, JSON without comments and spare whitespace | `css`, `js`, `json` | their own token rules; nothing is renamed |
 
 ### `entities`
@@ -85,7 +87,19 @@ cannot contain `</script>`, but use it for every slash. It becomes `/`, in JavaS
 and in JSON, unless a `<` or a `t` stands before it: `</script\u002F` and
 `</noscript\u002F` would turn into end tags. Template literals keep it: a tag
 function can see how they were written. nytimes.com has 16,503 of them.
-Code: `esc_run()`.
+Code: `esc_run()`, feature `js_rewrite`.
+
+### `{"a":1}` in JavaScript
+
+A key that is a plain ASCII name (up to 40 characters) means the same without
+its quotes, `__proto__` included. The lexer has to be sure that it looks at an
+object: in `switch(x){case 1,"a":y}` the string is a value, and `a` would be a
+variable. So it keeps one bit per open bracket. A `{` counts as an object only
+after `=`, `(`, `[`, `,`, `?`, `&`, `|` or `return` on the same line, or after a
+`:` that stands inside such a bracket. Everything else counts as a block, and
+its strings stay. So do all keys of a script that starts with `{` or `[`: that
+is data for `JSON.parse()` whose type was forgotten. `application/json` is never
+touched. Code: `js_open()`, `JS_KEY`.
 
 ### `</p>` without a `<p>`
 
@@ -184,13 +198,15 @@ to write.
 | Closing `}` at the end of a style sheet | CSS closes open blocks at end of input; about 120 bytes on 9 MB |
 | `0.5` to `.5` in CSS | same number token; about 200 bytes on 9 MB |
 | `&amp;` in text | needs lookahead across chunks for about 840 bytes on 9 MB |
-| `{"a":1}` to `{a:1}` in JavaScript | the lexer would have to tell objects from blocks; 1,391 bytes after gzip on 31 pages, 1,327 of them on nytimes.com |
+| Renaming local variables | needs the scopes of the whole script, so it cannot stream, and `eval` or `with` break it; tdewolff/minify gains 911 bytes on nytimes.com with it |
+| `true` to `!0`, `undefined` to `void 0`, `0.5` to `.5`, `'a'` to `"a"` | 78, 10, 1 and 144 bytes after gzip on 31 pages; `undefined` can be shadowed, and `true` can be a name |
+| `\u003C` and `\u003E` to `<` and `>` in strings | 182 and 184 bytes after gzip on 31 pages, for new ways to form a tag |
 | Dropping `class=""`, as minify-html does | removes an attribute, so `[class]` selectors and scripts can tell |
 | Shortening old doctypes to `<!DOCTYPE html>` | `document.doctype.publicId` changes, and transitional doctypes select limited-quirks mode |
 | `&nbsp;` as a raw character | only right if the response is UTF-8, which the filter cannot know |
 
 The byte counts are regex estimates over the minified test corpus, taken when it
-had 30 pages (9,923,494 bytes); the object keys were counted on all 31.
+had 30 pages (9,923,494 bytes); those for JavaScript were counted on all 31.
 
 ## Known limits
 
@@ -202,7 +218,7 @@ had 30 pages (9,923,494 bytes); the object keys were counted on all 31.
 
 ## How it is tested
 
-- `make test`: 157 hand-written cases, and 31 real pages in four
+- `make test`: 166 hand-written cases, and 31 real pages in five
   configurations. Input and output are parsed with parse5 and the trees
   compared. A second pass over the output must change nothing.
 - `make soup`: random strings of tags, text, comments and references,
@@ -216,7 +232,8 @@ could differ this file names the Blink source that was read.
 
 ## Switching it off
 
-    flickschusterei_lenient off;     # nginx
+    flickschusterei_level standard;  # nginx, or one by one:
+    flickschusterei_lenient off;
     flickschusterei_entities off;
     FlickschustereiFeatures -lenient -entities     # Apache
     flickschusterei --disable lenient --disable entities

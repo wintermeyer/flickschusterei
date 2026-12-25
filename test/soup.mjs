@@ -23,9 +23,10 @@ const TOK = [
   '<title>', '</title>', '<textarea>', '</textarea>', '<pre>', '</pre>',
 ];
 const variants = [
-  [['--comments', 'all'], 'aggressive'],
-  [['--comments', 'all', '--whitespace', 'collapse'], 'collapse'],
-  [['--whitespace', 'off'], 'exact'],
+  [['--level', 'max', '--comments', 'all'], 'aggressive'],
+  [['--level', 'max', '--comments', 'all', '--whitespace', 'collapse'], 'collapse'],
+  [[], 'collapse'],
+  [['--level', 'max', '--whitespace', 'off'], 'exact'],
 ];
 
 // The soup is rarely valid JS or CSS, and aggressive mode trims around block

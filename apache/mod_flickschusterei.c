@@ -39,6 +39,7 @@ static const struct {
 
 typedef struct {
     int                 enable;      /* -1 unset */
+    int                 level;       /* -1 unset */
     int                 whitespace;  /* -1 unset */
     int                 comments;    /* -1 unset */
     apr_uint32_t        on, off;     /* feature bits switched explicitly */
@@ -58,7 +59,7 @@ create_conf(apr_pool_t *p, char *dir)
     flickschusterei_conf *c = apr_pcalloc(p, sizeof(*c));
 
     (void) dir;
-    c->enable = c->whitespace = c->comments = -1;
+    c->enable = c->level = c->whitespace = c->comments = -1;
     return c;
 }
 
@@ -68,6 +69,7 @@ merge_conf(apr_pool_t *p, void *basev, void *addv)
     flickschusterei_conf *base = basev, *add = addv, *c = apr_pcalloc(p, sizeof(*c));
 
     c->enable = add->enable != -1 ? add->enable : base->enable;
+    c->level = add->level != -1 ? add->level : base->level;
     c->whitespace = add->whitespace != -1 ? add->whitespace : base->whitespace;
     c->comments = add->comments != -1 ? add->comments : base->comments;
     c->on = (base->on & ~add->off) | add->on;
@@ -84,6 +86,7 @@ build_cfg(const flickschusterei_conf *c, flick_cfg *cfg)
     int i;
 
     flick_cfg_default(cfg);
+    if (c->level != -1) flick_cfg_level(cfg, c->level);
     cfg->flags = (cfg->flags | c->on) & ~c->off;
     if (c->whitespace != -1) cfg->whitespace = (uint8_t) c->whitespace;
     if (c->comments != -1) cfg->comments = (uint8_t) c->comments;
@@ -247,6 +250,19 @@ set_enable(cmd_parms *cmd, void *cv, int on)
 }
 
 static const char *
+set_level(cmd_parms *cmd, void *cv, const char *v)
+{
+    flickschusterei_conf *c = cv;
+
+    (void) cmd;
+    if (!strcasecmp(v, "safe")) c->level = FLICK_LEVEL_SAFE;
+    else if (!strcasecmp(v, "standard")) c->level = FLICK_LEVEL_STANDARD;
+    else if (!strcasecmp(v, "max")) c->level = FLICK_LEVEL_MAX;
+    else return "FlickschustereiLevel takes safe, standard or max";
+    return NULL;
+}
+
+static const char *
 set_whitespace(cmd_parms *cmd, void *cv, const char *v)
 {
     flickschusterei_conf *c = cv;
@@ -328,10 +344,12 @@ set_max_tag(cmd_parms *cmd, void *cv, const char *v)
 static const command_rec commands[] = {
     AP_INIT_FLAG("Flickschusterei", set_enable, NULL, CTX,
                  "On to minify HTML responses"),
+    AP_INIT_TAKE1("FlickschustereiLevel", set_level, NULL, CTX,
+                  "safe (default), standard or max"),
     AP_INIT_TAKE1("FlickschustereiWhitespace", set_whitespace, NULL, CTX,
-                  "off, collapse or aggressive (default)"),
+                  "off, collapse or aggressive, instead of what the level says"),
     AP_INIT_TAKE1("FlickschustereiComments", set_comments, NULL, CTX,
-                  "keep, safe (default) or all"),
+                  "keep, safe or all, instead of what the level says"),
     AP_INIT_ITERATE("FlickschustereiFeatures", set_feature, NULL, CTX,
                     "+name or -name for each feature to switch"),
     AP_INIT_ITERATE("FlickschustereiKeepComment", add_keep, NULL, CTX,

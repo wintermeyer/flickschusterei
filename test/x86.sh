@@ -29,7 +29,7 @@ checkasm() { $Q ./checkasm > checkasm.log 2>&1 && touch checkasm.ok; }
 fuzz() { $Q ./fuzz $((${FUZZ:-30000} / 2)) $1 test/corpus/*.html > fuzz$1.log 2>&1 && touch fuzz$1.ok; }
 corpus() {
   for f in test/corpus/*.html; do
-    a=$($Q ./flick --cpu c "$f" | md5sum); b=$($Q ./flick --cpu $1 --chunk 4093 "$f" | md5sum)
+    a=$($Q ./flick --level max --cpu c "$f" | md5sum); b=$($Q ./flick --level max --cpu $1 --chunk 4093 "$f" | md5sum)
     [ "$a" = "$b" ] || { echo "MISMATCH $1 $f" > corpus-$1.log; return; }
   done
   echo "$1: corpus identical to C" > corpus-$1.log
@@ -41,5 +41,5 @@ cat *.log
 for part in checkasm corpus-ssse3 corpus-avx2 fuzz1 fuzz2; do
   [ -e $part.ok ] || { echo "FAILED: $part"; exit 1; }
 done
-echo "heise: $($Q ./flick test/corpus/heise.html | md5sum | cut -c1-32)"
+echo "heise: $($Q ./flick --level max test/corpus/heise.html | md5sum | cut -c1-32)"
 '

@@ -28,6 +28,7 @@ static const uint32_t  ngx_http_flickschusterei_feature_bits[FLICKSCHUSTEREI_NFE
 
 typedef struct {
     ngx_flag_t                 enable;
+    ngx_uint_t                 level;
     ngx_uint_t                 whitespace;
     ngx_uint_t                 comments;
     size_t                     max_tag;
@@ -62,6 +63,13 @@ static char *ngx_http_flickschusterei_keep(ngx_conf_t *cf, ngx_command_t *cmd,
     void *conf);
 
 
+static ngx_conf_enum_t  ngx_http_flickschusterei_level[] = {
+    { ngx_string("safe"), FLICK_LEVEL_SAFE },
+    { ngx_string("standard"), FLICK_LEVEL_STANDARD },
+    { ngx_string("max"), FLICK_LEVEL_MAX },
+    { ngx_null_string, 0 }
+};
+
 static ngx_conf_enum_t  ngx_http_flickschusterei_whitespace[] = {
     { ngx_string("off"), FLICK_WS_OFF },
     { ngx_string("collapse"), FLICK_WS_COLLAPSE },
@@ -94,6 +102,13 @@ static ngx_command_t  ngx_http_flickschusterei_commands[] = {
       NGX_HTTP_LOC_CONF_OFFSET,
       offsetof(ngx_http_flickschusterei_conf_t, types_keys),
       &ngx_http_html_default_types[0] },
+
+    { ngx_string("flickschusterei_level"),
+      FLICKSCHUSTEREI_CTX|NGX_CONF_TAKE1,
+      ngx_conf_set_enum_slot,
+      NGX_HTTP_LOC_CONF_OFFSET,
+      offsetof(ngx_http_flickschusterei_conf_t, level),
+      &ngx_http_flickschusterei_level },
 
     { ngx_string("flickschusterei_whitespace"),
       FLICKSCHUSTEREI_CTX|NGX_CONF_TAKE1,
@@ -526,6 +541,7 @@ ngx_http_flickschusterei_create_conf(ngx_conf_t *cf)
     }
 
     conf->enable = NGX_CONF_UNSET;
+    conf->level = NGX_CONF_UNSET_UINT;
     conf->whitespace = NGX_CONF_UNSET_UINT;
     conf->comments = NGX_CONF_UNSET_UINT;
     conf->max_tag = NGX_CONF_UNSET_SIZE;
@@ -548,10 +564,7 @@ ngx_http_flickschusterei_merge_conf(ngx_conf_t *cf, void *parent, void *child)
     ngx_uint_t   i;
 
     ngx_conf_merge_value(conf->enable, prev->enable, 0);
-    ngx_conf_merge_uint_value(conf->whitespace, prev->whitespace,
-                              FLICK_WS_AGGRESSIVE);
-    ngx_conf_merge_uint_value(conf->comments, prev->comments,
-                              FLICK_COMMENTS_SAFE);
+    ngx_conf_merge_uint_value(conf->level, prev->level, FLICK_LEVEL_SAFE);
     ngx_conf_merge_size_value(conf->max_tag, prev->max_tag, 256 * 1024);
 
     if (conf->keep == NULL) {
@@ -571,13 +584,38 @@ ngx_http_flickschusterei_merge_conf(ngx_conf_t *cf, void *parent, void *child)
     }
 
     flick_cfg_default(&conf->cfg);
-    conf->cfg.whitespace = (uint8_t) conf->whitespace;
-    conf->cfg.comments = (uint8_t) conf->comments;
+    flick_cfg_level(&conf->cfg, (int) conf->level);
+
+    /*
+     * What nobody has set stays unset, here and for the locations inside:
+     * one of them may choose another level.
+     */
+    if (conf->whitespace == NGX_CONF_UNSET_UINT) {
+        conf->whitespace = prev->whitespace;
+    }
+
+    if (conf->whitespace != NGX_CONF_UNSET_UINT) {
+        conf->cfg.whitespace = (uint8_t) conf->whitespace;
+    }
+
+    if (conf->comments == NGX_CONF_UNSET_UINT) {
+        conf->comments = prev->comments;
+    }
+
+    if (conf->comments != NGX_CONF_UNSET_UINT) {
+        conf->cfg.comments = (uint8_t) conf->comments;
+    }
+
     conf->cfg.max_tag = (uint32_t) ngx_min(conf->max_tag, 0x7fffffff);
 
     for (i = 0; i < FLICKSCHUSTEREI_NFEAT; i++) {
-        ngx_conf_merge_value(conf->feat[i], prev->feat[i],
-            (FLICK_F_DEFAULT & ngx_http_flickschusterei_feature_bits[i]) != 0);
+        if (conf->feat[i] == NGX_CONF_UNSET) {
+            conf->feat[i] = prev->feat[i];
+        }
+
+        if (conf->feat[i] == NGX_CONF_UNSET) {
+            continue;
+        }
 
         if (conf->feat[i]) {
             conf->cfg.flags |= ngx_http_flickschusterei_feature_bits[i];

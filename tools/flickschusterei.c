@@ -94,14 +94,19 @@ help(void)
         "  -h, --help               show this help\n"
         "  -V, --version            show the version\n\n"
         "What to remove:\n"
-        "  -w, --whitespace=MODE    off, collapse or aggressive (default)\n"
-        "  -c, --comments=MODE      keep, safe (default) or all\n"
+        "  -l, --level=LEVEL        safe (default): comments and spare whitespace in text;\n"
+        "                           standard: all that leaves valid HTML and the same DOM;\n"
+        "                           max: everything known to work in browsers;\n"
+        "                           none: start with everything off\n"
+        "These change single points of a level:\n"
+        "  -w, --whitespace=MODE    off, collapse or aggressive\n"
+        "  -c, --comments=MODE      keep, safe or all\n"
         "      --keep-comment=TEXT  keep comments that start with TEXT\n"
         "      --enable=FEATURE     switch a feature on\n"
         "      --disable=FEATURE    switch a feature off\n"
-        "      --none               start with everything off\n"
         "      --max-tag=BYTES      leave longer tags alone (default 262144)\n\n"
-        "Features, all on except sort-class, keep-newlines and keep-bang-comments:\n ", stdout);
+        "Features. Max has all but sort-class, keep-newlines and keep-bang-comments,\n"
+        "standard all of these but lenient and js-rewrite, safe only control-comments:\n ", stdout);
     for (i = 0; i < NFEATURES; i++) {
         size_t n = strlen(FEATURES[i].name) + 1;
 
@@ -544,10 +549,11 @@ use_cpu(const char *name)
 int
 main(int argc, char **argv)
 {
-    /* in the order of FLICK_WS_* and FLICK_COMMENTS_* */
+    /* in the order of FLICK_LEVEL_*, FLICK_WS_* and FLICK_COMMENTS_* */
+    static const char *const levels[] = { "none", "safe", "standard", "max", NULL };
     static const char *const ws[] = { "off", "collapse", "aggressive", NULL };
     static const char *const comments[] = { "keep", "safe", "all", NULL };
-    enum { O_KEEP = 256, O_ENABLE, O_DISABLE, O_NONE, O_MAXTAG, O_CHUNK, O_BENCH, O_CPU, O_CPUS };
+    enum { O_KEEP = 256, O_ENABLE, O_DISABLE, O_MAXTAG, O_CHUNK, O_BENCH, O_CPU, O_CPUS };
     static const struct option longopts[] = {
         { "in-place", optional_argument, NULL, 'i' }, { "output", required_argument, NULL, 'o' },
         { "recursive", no_argument, NULL, 'r' }, { "dry-run", no_argument, NULL, 'n' },
@@ -555,7 +561,7 @@ main(int argc, char **argv)
         { "version", no_argument, NULL, 'V' }, { "whitespace", required_argument, NULL, 'w' },
         { "comments", required_argument, NULL, 'c' }, { "keep-comment", required_argument, NULL, O_KEEP },
         { "enable", required_argument, NULL, O_ENABLE }, { "disable", required_argument, NULL, O_DISABLE },
-        { "none", no_argument, NULL, O_NONE }, { "max-tag", required_argument, NULL, O_MAXTAG },
+        { "level", required_argument, NULL, 'l' }, { "max-tag", required_argument, NULL, O_MAXTAG },
         { "chunk", required_argument, NULL, O_CHUNK }, { "bench", required_argument, NULL, O_BENCH },
         { "cpu", required_argument, NULL, O_CPU }, { "cpus", no_argument, NULL, O_CPUS },
         { NULL, 0, NULL, 0 }
@@ -564,11 +570,12 @@ main(int argc, char **argv)
     uint32_t rounds = 0;
     sizes    total = { 0, 0 };
     size_t   i;
-    int      c, failed, home = -1;
+    int      c, failed, home = -1, level = FLICK_LEVEL_SAFE, whitespace = -1, comment = -1;
+    uint32_t on = 0, off = 0;
 
     opt.chunk = CHUNK;
     flick_cfg_default(&opt.cfg);
-    while ((c = getopt_long(argc, argv, "io:rnvhVw:c:", longopts, NULL)) != -1) {
+    while ((c = getopt_long(argc, argv, "io:rnvhVl:w:c:", longopts, NULL)) != -1) {
         switch (c) {
         case 'i':
             /* only the long form has a suffix: "-iv" must not make "*v" backups */
@@ -581,21 +588,17 @@ main(int argc, char **argv)
         case 'v': opt.verbose = 1; break;
         case 'h': help(); goto flush;
         case 'V': puts(PROG " " FLICK_VERSION); goto flush;
-        case 'w': opt.cfg.whitespace = (uint8_t) choice("unknown whitespace mode '%s'", optarg, ws); break;
-        case 'c': opt.cfg.comments = (uint8_t) choice("unknown comment mode '%s'", optarg, comments); break;
+        case 'l': level = choice("unknown level '%s'", optarg, levels); break;
+        case 'w': whitespace = choice("unknown whitespace mode '%s'", optarg, ws); break;
+        case 'c': comment = choice("unknown comment mode '%s'", optarg, comments); break;
         case O_KEEP:
             if (opt.cfg.nkeep == FLICK_MAX_KEEP || strlen(optarg) > 255)
                 bad_usage("--keep-comment=%s: too many or too long", optarg);
             opt.cfg.keep[opt.cfg.nkeep] = optarg;
             opt.cfg.keep_len[opt.cfg.nkeep++] = (uint8_t) strlen(optarg);
             break;
-        case O_ENABLE: opt.cfg.flags |= feature(optarg); break;
-        case O_DISABLE: opt.cfg.flags &= ~feature(optarg); break;
-        case O_NONE:
-            opt.cfg.flags = 0;
-            opt.cfg.whitespace = FLICK_WS_OFF;
-            opt.cfg.comments = FLICK_COMMENTS_KEEP;
-            break;
+        case O_ENABLE: on |= feature(optarg); off &= ~on; break;
+        case O_DISABLE: off |= feature(optarg); on &= ~off; break;
         case O_MAXTAG: opt.cfg.max_tag = number(optarg); break;
         case O_CHUNK: opt.chunk = number(optarg); break;
         case O_BENCH: rounds = number(optarg); break;
@@ -612,6 +615,12 @@ main(int argc, char **argv)
             return EX_ARGS;
         }
     }
+
+    /* the order of the options does not matter */
+    flick_cfg_level(&opt.cfg, level);
+    opt.cfg.flags = (opt.cfg.flags | on) & ~off;
+    if (whitespace >= 0) opt.cfg.whitespace = (uint8_t) whitespace;
+    if (comment >= 0) opt.cfg.comments = (uint8_t) comment;
 
     if (opt.in_place && opt.output) bad_usage("%s cannot be combined", "-i and -o");
     if (opt.recursive && !opt.in_place && !opt.dry_run) bad_usage("%s needs -i or -n", "-r");

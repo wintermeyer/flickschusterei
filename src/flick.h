@@ -30,6 +30,18 @@ extern "C" {
 #define FLICK_COMMENTS_SAFE 1  /* drop "<!-- prose -->", keep marker-style comments */
 #define FLICK_COMMENTS_ALL  2
 
+/*
+ * levels: what the settings above and the features below start from
+ *   safe      comments and repeated whitespace in text; tags, scripts and
+ *             styles stay as they are, byte for byte
+ *   standard  whatever leaves valid HTML and the same DOM
+ *   max       also whitespace next to blocks, `lenient` and `js_rewrite`
+ */
+#define FLICK_LEVEL_NONE     0
+#define FLICK_LEVEL_SAFE     1  /* the default */
+#define FLICK_LEVEL_STANDARD 2
+#define FLICK_LEVEL_MAX      3
+
 /* feature flags */
 #define FLICK_F_ATTR_QUOTES   0x0001u /* class="a" -> class=a */
 #define FLICK_F_ATTR_EMPTY    0x0002u /* alt="" -> alt */
@@ -55,6 +67,7 @@ extern "C" {
 
 #define FLICK_F_ENTITIES    0x100000u /* &amp; &gt; &quot; &#39; become the character where that is safe */
 #define FLICK_F_LENIENT     0x200000u /* lean on the parser's error recovery, see docs/transformations.md */
+#define FLICK_F_JS_REWRITE  0x400000u /* {"a":1} -> {a:1} in JS, "\u002F" -> "/" in JS and JSON */
 
 /* the names that directives and options are made of */
 #define FLICK_FEATURES(X) \
@@ -79,11 +92,10 @@ extern "C" {
     X(lowercase, FLICK_F_LOWERCASE) \
     X(attr_entities, FLICK_F_ATTR_ENTITIES) \
     X(entities, FLICK_F_ENTITIES) \
-    X(lenient, FLICK_F_LENIENT)
+    X(lenient, FLICK_F_LENIENT) \
+    X(js_rewrite, FLICK_F_JS_REWRITE)
 
 #define FLICK_F_TAG_MASK      0x3f00ffu
-#define FLICK_F_DEFAULT       (0x1fffu | FLICK_F_CONTROL | FLICK_F_SORT_ATTRS | FLICK_F_LOWERCASE \
-                             | FLICK_F_ATTR_ENTITIES | FLICK_F_ENTITIES | FLICK_F_LENIENT)
 
 #define FLICK_MAX_KEEP 8
 
@@ -110,6 +122,8 @@ void   flick_global_init(void);            /* idempotent; call once at server st
 unsigned flick_cpu(void);
 unsigned flick_set_cpu(unsigned flags);
 void   flick_cfg_default(flick_cfg *cfg);
+/* sets flags, whitespace and comments, and leaves the rest alone */
+void   flick_cfg_level(flick_cfg *cfg, int level);
 
 flick   *flick_create(const flick_cfg *cfg);
 void   flick_destroy(flick *s);

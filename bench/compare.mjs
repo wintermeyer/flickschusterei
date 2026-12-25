@@ -22,9 +22,10 @@ const terser = {
 // ours are argument lists, the others functions
 const tools = {
   original: null,
-  'flickschusterei (default)': [],
-  'flickschusterei (comments all)': ['--comments', 'all'],
-  'flickschusterei (collapse, DOM-exact)': ['--whitespace', 'collapse'],
+  'flickschusterei safe (default)': [],
+  'flickschusterei standard': ['--level', 'standard'],
+  'flickschusterei max': ['--level', 'max'],
+  'flickschusterei max, comments all': ['--level', 'max', '--comments', 'all'],
   'minify-html (html only)': (b) => minifyHtml.minify(b, {}),
   'minify-html (+css +js)': (b) => minifyHtml.minify(b, { minify_css: true, minify_js: true }),
   'tdewolff/minify (+css +js)': (b) => tdewolff('text/html', b.toString()),

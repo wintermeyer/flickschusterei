@@ -1,4 +1,5 @@
 // [name, cli args, input, expected output]
+// the runner puts --level max in front of all of them
 const D = [];
 const C = ['--whitespace', 'collapse'];
 const S = ['--disable', 'lenient'];
@@ -66,7 +67,7 @@ export const cases = [
   ['weird attr names', D, '<a ="x" b>y</a>', '<a ="x" b>y</a>'],
   ['default types', D, '<script type="text/javascript">a()</script><style type="text/css">a{}</style><link type="text/css" rel=stylesheet href=a>',
     '<script>a()</script><style>a{}</style><link href=a rel=stylesheet>'],
-  ['tags raw when off', ['--none'], '<DIV  CLASS="a" ><BR/></DIV >', '<DIV  CLASS="a" ><BR/></DIV >'],
+  ['tags raw when off', ['--level', 'none'], '<DIV  CLASS="a" ><BR/></DIV >', '<DIV  CLASS="a" ><BR/></DIV >'],
 
   ['svg keeps case and slashes', D, '<svg viewBox="0 0 1 1"><path d="M0"/><g><circle r="1" /></g></svg>',
     '<svg viewBox="0 0 1 1"><path d=M0 /><g><circle r=1 /></g></svg>'],
@@ -189,4 +190,13 @@ export const cases = [
   ['json: \\u002F in a string', D, '<script type="application/json">{ "a\\u002F" : "<\\u002Fscript>\\\\u002F\\u002\\u00"  }</script>', '<script type=application/json>{"a/":"<\\u002Fscript>\\\\u002F\\u002\\u00"}</script>'],
   ['json: broken escape before <!--', D, '<script type="application/json">{"a":"x\\<!--y"}</script><script type="application/json">{"a":"x\\u00<!--y"}</script>', '<script type=application/json>{"a":"x\\<!--y"}</script><script type=application/json>{"a":"x\\u00<!--y"}</script>'],
   ['\\u002F must not complete an end tag', D, '<script>a="</script\\u002F><b>x/\\u002F"</script><script type="application/json">{"a":"</SCRIPT\\u002f>"}</script><noscript><script>a="</noscript\\u002F>"</script></noscript>', '<script>a="</script\\u002F><b>x//"</script><script type=application/json>{"a":"</SCRIPT\\u002f>"}</script><noscript><script>a="</noscript\\u002F>"</script></noscript>'],
+  ['safe leaves tags and code alone', ['--level', 'safe'], '<!-- c --><P  CLASS="a" >a  \n b &amp; c</P>\n <BR /><!--$--><script> x = {"a" : 1} // c</script><style> a { b : c } </style>\n\n</body>', '<P  CLASS="a" >a b &amp; c</P> <BR /><!--$--><script> x = {"a" : 1} // c</script><style> a { b : c } </style> </body>'],
+  ['standard keeps the DOM', ['--level', 'standard'], '<div  class="a"><section><p>x</p></section> </div>\n<script>x = {"a":"\\u002F"} // c</script>', '<div class=a><section><p>x</section> </div> <script>x={"a":"\\u002F"}</script>'],
+  ['keys lose their quotes in object literals', D, '<script>x={"a":1,"b-c":2,"$d_1":{"e":[{"f":2},{ "g":3 }]},"1a":3,"":4,"h" :5,i:"j","k":6};f(q?z:{"k":1},{"l":m}={});return {"r":1}</script>', '<script>x={a:1,"b-c":2,$d_1:{e:[{f:2},{g:3}]},"1a":3,"":4,"h":5,i:"j",k:6};f(q?z:{k:1},{l:m}={});return{r:1}</script>'],
+  ['keys stay where a block could be', D, '<script>a:{"b":1};switch(x){case 1,"a":y;case 2:{"c":3}}x=>{"d":1};return\n{"e":1}</script>', '<script>a:{"b":1};switch(x){case 1,"a":y;case 2:{"c":3}}x=>{"d":1};return\n{"e":1}</script>'],
+  ['keys stay in data without a type', D, '<script>[{"a":1}]</script><script> /* c */ {"a":{"b":[{"c":1}]}}</script><script type="application/json">{"a":{"b":1}}</script>', '<script>[{"a":1}]</script><script>{"a":{"b":[{"c":1}]}}</script><script type=application/json>{"a":{"b":1}}</script>'],
+  ['key cut off', D, '<script>x={"abc</script><script>x={"abc"</script><script>x={"a\\"b":1,"a\nb":1}</script>', '<script>x={"abc</script><script>x={"abc"</script><script>x={"a\\"b":1,"a\nb":1}</script>'],
+  ['very long key', D, `<script>x={"${'k'.repeat(40)}":1,"${'k'.repeat(41)}":2}</script>`, `<script>x={${'k'.repeat(40)}:1,"${'k'.repeat(41)}":2}</script>`],
+  ['keys in a template', D, '<script>x=`${f({"a":1})}${ {"b":1}.b}"c":`;y={"d":`}`,"e":1}</script>', '<script>x=`${f({a:1})}${{"b":1}.b}"c":`;y={d:`}`,e:1}</script>'],
+  ['js_rewrite off', ['--disable', 'js-rewrite'], '<script>x={"a":"\\u002F"}</script>', '<script>x={"a":"\\u002F"}</script>'],
 ];

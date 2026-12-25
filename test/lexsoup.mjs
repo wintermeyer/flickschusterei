@@ -17,7 +17,7 @@ const CSS = ['a', 'b', 'and', 'url', 'ur', 'l', 'not', '(', ')', '(x)', '{', '}'
 // is a division or a regex depending on the grammar, which a lexer cannot see.
 const JS = ['a', 'b', 'x1', '1', '1.', '.5', '0x1f', 'return', 'typeof', 'if(a)', 'while(b)', 'else', 'in', 'let c;', 'new', 'async',
   '(', ')', '[', ']', '{', '}', ';', ';', ',', '.', '?.', '=>', '=', '==', '+', '+', '++', '-', '-', '--', '*', '/', '%', '<', '>', '!', '&&', '?', ':',
-  '"s  //"', '"<\\u002Fa\\u002f\\\\u002F\\u00"', "'\\u002F'", '"</script\\u002F>"', "'q\\'  '", '`t  ${', '}  `', '`u  /**/`', '/re  [/]"/g', '/=x/', '//c\n', '/* c */', '/*\n*/', ' ', ' ', '  ', '\n', '\n', '\r\n', '\u2028', '\u00a0', '\ufeff', '\u3000', 'é', 'こ', '$', '#p'];
+  '={"a":', '{"a":', ',"b1":', '"b"', 'switch(a){case b', 'c:', '"s  //"', '"<\\u002Fa\\u002f\\\\u002F\\u00"', "'\\u002F'", '"</script\\u002F>"', "'q\\'  '", '`t  ${', '}  `', '`u  /**/`', '/re  [/]"/g', '/=x/', '//c\n', '/* c */', '/*\n*/', ' ', ' ', '  ', '\n', '\n', '\r\n', '\u2028', '\u00a0', '\ufeff', '\u3000', 'é', 'こ', '$', '#p'];
 
 // Many snippets share one document, so that one process checks a lot of them.
 const PER = 400;
@@ -40,7 +40,7 @@ for (let i = 0; i < count && bad < 10; i += PER) {
   const doc = items.map(([kind, src]) =>
     kind === 0 ? `<style>${src}</style>` : kind === 1 ? `<script>${src}</script>` : `<b style="${src}">x</b>`).join('<hr>');
   const flags = pick([[], ['--cpu', 'c'], ['--chunk', '7']]);
-  const out = run(BIN, ['--disable', 'attr-quotes', ...flags], doc).toString('utf8').split('<hr>');
+  const out = run(BIN, ['--level', 'max', '--disable', 'attr-quotes', ...flags], doc).toString('utf8').split('<hr>');
   if (out.length !== items.length) { console.log('FAIL the document fell apart'); bad++; continue; }
   items.forEach(([kind, src], k) => {
     const m = /^<(?:style|script)>([^]*)<\/(?:style|script)>$/.exec(out[k]) || /^<b(?: style(?:="([^]*)")?)?>x<\/b>$/.exec(out[k]);

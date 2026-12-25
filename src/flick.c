@@ -527,12 +527,13 @@ static const char USLASH[] = "\\u002F";
 typedef struct {
     uint8_t held;
     uint8_t prev;   /* the last byte written inside the string */
+    uint8_t on;     /* FLICK_F_JS_REWRITE */
 } str_esc;
 
 INLINE int
 esc_stays(const str_esc *e)
 {
-    return e->prev == '<' || (e->prev | 0x20) == 't';
+    return !e->on || e->prev == '<' || (e->prev | 0x20) == 't';
 }
 
 /* what waited is written as it was; nothing happens if nothing did */
@@ -591,7 +592,7 @@ enum {
     JS_UNI2, JS_UNI3,
     JS_LC, JS_LC_E2, JS_LC_E280,
     JS_BC_START, JS_BC, JS_BC_STAR, JS_BCK, JS_BCK_STAR,
-    JS_STR, JS_STR_ESC_CR,
+    JS_KEY, JS_STR, JS_STR_ESC_CR,
     JS_TPL, JS_TPL_ESC, JS_TPL_DOLLAR,
     JS_RE, JS_RE_ESC, JS_RE_CLASS, JS_RE_CLASS_ESC
 };
@@ -602,6 +603,7 @@ enum {
 };
 
 #define JS_TPL_MAX 8
+#define JS_KEY_MAX 40   /* longer keys keep their quotes */
 
 typedef struct {
     uint8_t  st, last, prev, ws, ls, gap, hc, q, cnl, keep_bang, uni;
@@ -612,14 +614,40 @@ typedef struct {
     uint16_t tbrace[JS_TPL_MAX];
     uint16_t pdepth;
     uint64_t paren;
+    /*
+     * One bit per open bracket, the innermost lowest. A brace has it set if it
+     * opens an object literal or a pattern for sure, and not a block; round and
+     * square brackets always have it, no statement starts in there.
+     */
+    uint64_t expr;
+    uint8_t  keys, klen, kq;
+    uint8_t  key[JS_KEY_MAX];
 } jsmin;
 
 static void
-js_init(jsmin *j, int keep_bang)
+js_init(jsmin *j, uint32_t f)
 {
     memset(j, 0, sizeof(*j));
     j->ls = 1;
-    j->keep_bang = (uint8_t) keep_bang;
+    j->keep_bang = (f & FLICK_F_KEEP_BANG) != 0;
+    j->keys = j->esc.on = (f & FLICK_F_JS_REWRITE) != 0;
+}
+
+/* the string that might have been a key is none, or cannot do without quotes */
+static uint8_t *
+js_key_flush(jsmin *j, uint8_t *o)
+{
+    if (j->st != JS_KEY) return o;
+    *o++ = j->q;
+    memcpy(o, j->key, j->klen);
+    o += j->klen;
+    if (j->kq) {
+        *o++ = j->q;
+        j->st = JS_CODE; j->last = JT_STR; j->prev = j->q;
+    } else {
+        j->st = JS_STR; j->esc.prev = o[-1];
+    }
+    return o;
 }
 
 /* 1: keyword after which an expression (or a regex) follows, 2: if/while/for/with */
@@ -713,8 +741,10 @@ js_sep(jsmin *j, uint8_t c, uint8_t *o)
 static uint8_t *
 js_go_verbatim(jsmin *j, uint8_t *o)
 {
-    uint8_t st = j->st;
+    uint8_t st;
 
+    o = js_key_flush(j, o);
+    st = j->st;
     if (st == JS_VERBATIM) return o;
     j->st = JS_VERBATIM;
     switch (st) {
@@ -739,6 +769,30 @@ js_go_verbatim(jsmin *j, uint8_t *o)
     case JS_BC_STAR: *o++ = '/'; *o++ = '*'; *o++ = '*'; break;
     }
     return o;
+}
+
+/*
+ * c opens a bracket: keep track of what kind. A script that starts with '{' or
+ * '[' is data without a type, for JSON.parse(): its keys keep their quotes.
+ */
+INLINE void
+js_open(jsmin *j, uint8_t c, uint8_t ws)
+{
+    unsigned x = 1;
+
+    if (j->last == JT_NONE && c != '(') j->keys = 0;
+    if (c == '{') {
+        switch (j->prev) {
+        case '=': case '(': case '[': case ',': case '?': case '&': case '|':
+            break;
+        case ':':    /* a value or the rest of "a ? b : c", unless it is a label */
+            x = j->expr & 1;
+            break;
+        default:
+            x = j->last == JT_WORD && ws != 2 && !j->wdot && j->wlen == 6 && !memcmp(j->w, "return", 6);
+        }
+    }
+    j->expr = j->expr << 1 | x;
 }
 
 /* a character outside ASCII is complete and written */
@@ -829,7 +883,12 @@ js_feed(jsmin *j, const uint8_t *p, const uint8_t *end, uint8_t *o)
             p++;
 
             if (c == '"' || c == '\'') {
-                *o++ = c; j->esc.prev = j->q = c; j->st = JS_STR; j->hc = 0;
+                j->q = c; j->hc = 0;
+                if (j->keys && (j->expr & 1) && (j->prev == '{' || j->prev == ',')) {
+                    j->st = JS_KEY; j->klen = j->kq = 0;
+                    continue;
+                }
+                *o++ = j->esc.prev = c; j->st = JS_STR;
                 continue;
             }
             if (c == '`') {
@@ -844,12 +903,14 @@ js_feed(jsmin *j, const uint8_t *p, const uint8_t *end, uint8_t *o)
 
             switch (c) {
             case '(':
+                js_open(j, c, hadws);
                 j->paren = (j->paren << 1)
                            | (uint64_t) (j->last == JT_WORD && js_kw(j) == 2);
                 j->pdepth++;
                 j->last = JT_OPEN;
                 break;
             case ')':
+                j->expr >>= 1;
                 if (j->pdepth) {
                     j->pdepth--;
                     j->last = (j->paren & 1) ? JT_CPAREN_CTRL : JT_CPAREN;
@@ -858,9 +919,10 @@ js_feed(jsmin *j, const uint8_t *p, const uint8_t *end, uint8_t *o)
                     j->last = JT_CPAREN;
                 }
                 break;
-            case '[': j->last = JT_OPEN; break;
-            case ']': j->last = JT_CBRACK; break;
+            case '[': js_open(j, c, hadws); j->last = JT_OPEN; break;
+            case ']': j->expr >>= 1; j->last = JT_CBRACK; break;
             case '{':
+                js_open(j, c, hadws);
                 if (j->tdepth) j->tbrace[j->tdepth - 1]++;
                 j->last = JT_OPEN;
                 break;
@@ -872,6 +934,7 @@ js_feed(jsmin *j, const uint8_t *p, const uint8_t *end, uint8_t *o)
                     }
                     j->tbrace[j->tdepth - 1]--;
                 }
+                j->expr >>= 1;
                 j->last = JT_CBRACE;
                 break;
             case '+': case '-':
@@ -1029,6 +1092,26 @@ js_feed(jsmin *j, const uint8_t *p, const uint8_t *end, uint8_t *o)
             }
             continue;
 
+        case JS_KEY:   /* "name": in an object literal, held until the ':' */
+            while (!j->kq && p < end && ((c = *p) == '$' || c == '_' || (T[c] & T_ALPHA)
+                                         || (j->klen && (T[c] & T_DIGIT)))
+                   && j->klen < JS_KEY_MAX)
+            {
+                j->key[j->klen++] = c;
+                p++;
+            }
+            if (p == end) return o;
+            c = *p;
+            if (!j->kq && j->klen && c == j->q) { j->kq = 1; p++; continue; }
+            if (j->kq && c == ':') {
+                memcpy(o, j->key, j->klen);
+                o += j->klen;
+                j->st = JS_CODE; j->last = JT_STR; j->prev = o[-1];
+                continue;
+            }
+            o = js_key_flush(j, o);
+            continue;
+
         case JS_STR:
             if (!j->esc.held) {
                 size_t n = span_copy(o, p, (size_t) (end - p), j->q == '"' ? &SET_DQ : &SET_SQ);
@@ -1130,7 +1213,7 @@ js_finish(jsmin *j, uint8_t *o)
         o = js_sep(j, '.', o);
         *o++ = '.';
     }
-    return esc_flush(&j->esc, o);
+    return esc_flush(&j->esc, js_key_flush(j, o));
 }
 
 /* ------------------------------------------------------------------ */
@@ -1471,10 +1554,23 @@ void
 flick_cfg_default(flick_cfg *cfg)
 {
     memset(cfg, 0, sizeof(*cfg));
-    cfg->flags = FLICK_F_DEFAULT;
-    cfg->whitespace = FLICK_WS_AGGRESSIVE;
-    cfg->comments = FLICK_COMMENTS_SAFE;
     cfg->max_tag = 256 * 1024;
+    flick_cfg_level(cfg, FLICK_LEVEL_SAFE);
+}
+
+void
+flick_cfg_level(flick_cfg *cfg, int level)
+{
+    static const uint32_t standard = 0x1fffu | FLICK_F_CONTROL | FLICK_F_SORT_ATTRS
+        | FLICK_F_LOWERCASE | FLICK_F_ATTR_ENTITIES | FLICK_F_ENTITIES;
+
+    cfg->flags = level == FLICK_LEVEL_NONE ? 0
+               : level == FLICK_LEVEL_SAFE ? FLICK_F_CONTROL
+               : level == FLICK_LEVEL_STANDARD ? standard
+               : standard | FLICK_F_LENIENT | FLICK_F_JS_REWRITE;
+    cfg->whitespace = level == FLICK_LEVEL_NONE ? FLICK_WS_OFF
+                    : level == FLICK_LEVEL_MAX ? FLICK_WS_AGGRESSIVE : FLICK_WS_COLLAPSE;
+    cfg->comments = level == FLICK_LEVEL_NONE ? FLICK_COMMENTS_KEEP : FLICK_COMMENTS_SAFE;
 }
 
 flick *
@@ -2233,10 +2329,11 @@ raw_enter(flick *s, int id, int stype, int css_ok)
         s->raw_script = 1;
         if ((stype == ST_JS || stype == ST_JSMIME) && (s->f & FLICK_F_JS)) {
             s->raw_kind = R_JS;
-            js_init(&s->js, (s->f & FLICK_F_KEEP_BANG) != 0);
+            js_init(&s->js, s->f);
         } else if (stype == ST_JSON && (s->f & FLICK_F_JSON)) {
             s->raw_kind = R_JSON;
             s->json_str = 0;
+            s->json_esc.on = (s->f & FLICK_F_JS_REWRITE) != 0;
         }
         break;
     case E_style:
@@ -2642,7 +2739,7 @@ start_tag(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po)
                         jsmin    j;
                         uint8_t *e;
 
-                        js_init(&j, 0);
+                        js_init(&j, s->f & ~FLICK_F_KEEP_BANG);
                         e = js_feed(&j, v, v + vlen, o + 2);
                         e = js_finish(&j, e);
                         v = o + 2;
