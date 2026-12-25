@@ -54,6 +54,15 @@ ok "-n changes nothing" cmp -s site/i.html site/k.xhtml
 ln -s site public; "$BIN" -ri public
 ok "-r" is "$(cat site/i.html site/sub/j.HTM)" "$MIN$MIN"
 ok "-r takes HTML only" cmp -s site/k.xhtml site/n.txt
+( cd site && "$BIN" -ri ./sub/ ); page site/sub/j.HTM; (cd site/sub && "$BIN" -ri ..)
+ok "-r with .. and a slash" is "$(cat site/sub/j.HTM)" "$MIN"
+
+# the pipe holds the tool up between its walk and its work: time to swap in symlinks
+mkdir -p tree/a tree/b away; page tree/a/x.html; page tree/b/y.html; page away/x.html; page away/y.html
+mkfifo hold; "$BIN" -ri hold tree 2>err & pid=$!
+sleep 1; mv tree/a tree/c; ln -s ../away tree/a; rm tree/b/y.html; ln -s ../../away/y.html tree/b/y.html
+: >hold; wait $pid; ok "-r reports what was swapped" [ $? = 1 ]
+ok "-r follows no symlink swapped in" is "$(cat away/x.html away/y.html)" "$(page p.html; cat p.html p.html)"
 ok "no temporary files left" is "$(find . -name '*.html.*' ! -name '*.orig')" ''
 
 page e.html

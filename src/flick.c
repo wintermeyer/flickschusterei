@@ -518,7 +518,8 @@ name_key(int id, name16 k)
 /*
  * "\u002F" in a string is "/" and nothing else. Serializers write it so that
  * no "</script" can come up in the data they embed, and use it for every
- * slash in there. It goes unless the byte before it is a '<'. While we do not
+ * slash in there. It stays behind a '<', and behind a 't': "</script\u002F" and
+ * "</noscript\u002F" would become end tags. While we do not
  * know what follows the backslash, the first `held` bytes of it wait here.
  */
 static const char USLASH[] = "\\u002F";
@@ -527,6 +528,12 @@ typedef struct {
     uint8_t held;
     uint8_t prev;   /* the last byte written inside the string */
 } str_esc;
+
+INLINE int
+esc_stays(const str_esc *e)
+{
+    return e->prev == '<' || (e->prev | 0x20) == 't';
+}
 
 /* what waited is written as it was; nothing happens if nothing did */
 INLINE uint8_t *
@@ -545,7 +552,7 @@ esc_run(str_esc *e, const uint8_t *p, const uint8_t *end, uint8_t **po)
     uint8_t *o = *po;
 
     if (!e->held) {
-        if (e->prev != '<' && end - p >= 6 && !memcmp(p, USLASH, 5) && (p[5] | 0x20) == 'f') {
+        if (!esc_stays(e) && end - p >= 6 && !memcmp(p, USLASH, 5) && (p[5] | 0x20) == 'f') {
             *o = e->prev = '/';
             *po = o + 1;
             return p + 6;
@@ -556,7 +563,7 @@ esc_run(str_esc *e, const uint8_t *p, const uint8_t *end, uint8_t **po)
     while (p < end) {
         uint8_t c = *p;
 
-        if (e->held == 1 && (c != 'u' || e->prev == '<')) {
+        if (e->held == 1 && (c != 'u' || esc_stays(e))) {
             /* some other escape: these two bytes belong together */
             o = esc_flush(e, o);
             *o++ = e->prev = c;

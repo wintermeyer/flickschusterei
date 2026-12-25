@@ -188,4 +188,5 @@ export const cases = [
   ['js: \\u002F, cut off', D, '<script>a = "b\\u00</script>', '<script>a="b\\u00</script>'],
   ['json: \\u002F in a string', D, '<script type="application/json">{ "a\\u002F" : "<\\u002Fscript>\\\\u002F\\u002\\u00"  }</script>', '<script type=application/json>{"a/":"<\\u002Fscript>\\\\u002F\\u002\\u00"}</script>'],
   ['json: broken escape before <!--', D, '<script type="application/json">{"a":"x\\<!--y"}</script><script type="application/json">{"a":"x\\u00<!--y"}</script>', '<script type=application/json>{"a":"x\\<!--y"}</script><script type=application/json>{"a":"x\\u00<!--y"}</script>'],
+  ['\\u002F must not complete an end tag', D, '<script>a="</script\\u002F><b>x/\\u002F"</script><script type="application/json">{"a":"</SCRIPT\\u002f>"}</script><noscript><script>a="</noscript\\u002F>"</script></noscript>', '<script>a="</script\\u002F><b>x//"</script><script type=application/json>{"a":"</SCRIPT\\u002f>"}</script><noscript><script>a="</noscript\\u002F>"</script></noscript>'],
 ];

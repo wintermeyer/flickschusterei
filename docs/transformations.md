@@ -81,8 +81,9 @@ it. U+00A0, U+FEFF, U+2028 and the other Unicode spaces count as whitespace
 when the lexer decides whether a slash starts a regular expression.
 
 `\u002F` in a string is a slash. Serializers write it so that the data they embed
-cannot contain `</script>`, but use it for every slash. It becomes `/` unless a
-`<` stands before it, in JavaScript and in JSON. Template literals keep it: a tag
+cannot contain `</script>`, but use it for every slash. It becomes `/`, in JavaScript
+and in JSON, unless a `<` or a `t` stands before it: `</script\u002F` and
+`</noscript\u002F` would turn into end tags. Template literals keep it: a tag
 function can see how they were written. nytimes.com has 16,503 of them.
 Code: `esc_run()`.
 
@@ -201,7 +202,7 @@ had 30 pages (9,923,494 bytes); the object keys were counted on all 31.
 
 ## How it is tested
 
-- `make test`: 156 hand-written cases, and 31 real pages in four
+- `make test`: 157 hand-written cases, and 31 real pages in four
   configurations. Input and output are parsed with parse5 and the trees
   compared. A second pass over the output must change nothing.
 - `make soup`: random strings of tags, text, comments and references,

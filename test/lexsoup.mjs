@@ -17,7 +17,7 @@ const CSS = ['a', 'b', 'and', 'url', 'ur', 'l', 'not', '(', ')', '(x)', '{', '}'
 // is a division or a regex depending on the grammar, which a lexer cannot see.
 const JS = ['a', 'b', 'x1', '1', '1.', '.5', '0x1f', 'return', 'typeof', 'if(a)', 'while(b)', 'else', 'in', 'let c;', 'new', 'async',
   '(', ')', '[', ']', '{', '}', ';', ';', ',', '.', '?.', '=>', '=', '==', '+', '+', '++', '-', '-', '--', '*', '/', '%', '<', '>', '!', '&&', '?', ':',
-  '"s  //"', '"<\\u002Fa\\u002f\\\\u002F\\u00"', "'\\u002F'", "'q\\'  '", '`t  ${', '}  `', '`u  /**/`', '/re  [/]"/g', '/=x/', '//c\n', '/* c */', '/*\n*/', ' ', ' ', '  ', '\n', '\n', '\r\n', '\u2028', '\u00a0', '\ufeff', '\u3000', 'é', 'こ', '$', '#p'];
+  '"s  //"', '"<\\u002Fa\\u002f\\\\u002F\\u00"', "'\\u002F'", '"</script\\u002F>"', "'q\\'  '", '`t  ${', '}  `', '`u  /**/`', '/re  [/]"/g', '/=x/', '//c\n', '/* c */', '/*\n*/', ' ', ' ', '  ', '\n', '\n', '\r\n', '\u2028', '\u00a0', '\ufeff', '\u3000', 'é', 'こ', '$', '#p'];
 
 // Many snippets share one document, so that one process checks a lot of them.
 const PER = 400;

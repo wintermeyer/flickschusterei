@@ -301,10 +301,12 @@ write_to(int fd, const char *name, const char *target, sizes *z)
  * An unchanged file is not touched, which keeps its date for make and rsync.
  */
 static int
-replace(int fd, const char *name, const char *target, sizes *z)
+replace(int fd, const char *name, const char *target, int walked, sizes *z)
 {
     struct stat st, src;
-    int         exists = !stat(target, &st), same = 0, ok, tfd;
+    /* of a file that was found, not named, only what is open can be trusted */
+    int         exists = !(walked ? fstat(fd, &st) : stat(target, &st)), same = 0, ok, tfd;
+    const char *label = walked ? name : target;
     char       *real, *t;
     FILE       *out;
 
@@ -316,20 +318,20 @@ replace(int fd, const char *name, const char *target, sizes *z)
         st.st_mode = 0666 & ~mask;
     }
     /* through a symlink, to the file it points to */
-    real = need(exists ? realpath(target, NULL) : strdup(target));
+    real = need(exists && !walked ? realpath(target, NULL) : strdup(target));
     t = need(malloc(strlen(real) + 8));
     strcpy(t, real);
     strcat(t, ".XXXXXX");
     tfd = mkstemp(t);
     if (tfd < 0) {
-        complain("%s: cannot create a temporary file: %s", target, strerror(errno));
+        complain("%s: cannot create a temporary file: %s", label, strerror(errno));
         free(t);
         free(real);
         return 0;
     }
     tmp_name = t;
     out = need(fdopen(tfd, "wb"));
-    ok = stream(fd, name, out, target, z);
+    ok = stream(fd, name, out, label, z);
     if (ok && exists) {
         if (z->in == z->out && !fstat(fd, &src) && src.st_dev == st.st_dev && src.st_ino == st.st_ino)
             same = same_content(fd, tfd, z->in);
@@ -337,17 +339,17 @@ replace(int fd, const char *name, const char *target, sizes *z)
         if (fchown(tfd, st.st_uid, st.st_gid)) errno = 0;
     }
     if (ok && fchmod(tfd, st.st_mode & 07777)) {
-        complain("%s: %s", target, strerror(errno));
+        complain("%s: %s", label, strerror(errno));
         ok = 0;
     }
     if (fclose(out) && ok) {
-        complain("%s: %s", target, strerror(errno));
+        complain("%s: %s", label, strerror(errno));
         ok = 0;
     }
     if (ok && !same) {
         ok = !opt.suffix || make_backup(real);
         if (ok && rename(t, real)) {
-            complain("%s: %s", target, strerror(errno));
+            complain("%s: %s", label, strerror(errno));
             ok = 0;
         }
     }
@@ -358,15 +360,46 @@ replace(int fd, const char *name, const char *target, sizes *z)
     return ok;
 }
 
+/*
+ * Makes the directory of a file found by -r the current one and returns the
+ * name in there, or NULL. Below the directory given by the user (the first
+ * `root` bytes) no symlink is followed: whoever may write to the tree could
+ * swap one in after the walk and have root rewrite a file somewhere else.
+ */
+static const char *
+enter(const char *file, size_t root)
+{
+    char *path = need(strdup(file)), *p = path + root, *e;
+    int   dir, sub, ok;
+
+    if (*p) *p++ = '\0';
+    dir = open(root ? path : "/", O_RDONLY | O_DIRECTORY);
+    while (dir >= 0) {
+        while (*p == '/') p++;
+        if (!(e = strchr(p, '/'))) break;
+        *e = '\0';
+        sub = openat(dir, p, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        close(dir);
+        dir = sub;
+        p = e + 1;
+    }
+    ok = dir >= 0 && !fchdir(dir);
+    if (!ok) complain("%s: %s", file, strerror(errno));
+    if (dir >= 0) close(dir);
+    p = ok ? strrchr(file, '/') + 1 : NULL;
+    free(path);
+    return p;
+}
+
 static int
-process(const char *file, sizes *z)
+process(const char *file, const char *target, int walked, sizes *z)
 {
     int         is_stdin = !strcmp(file, "-"), fd, ok;
     const char *name = is_stdin ? "standard input" : file;
     struct stat st;
 
-    fd = is_stdin ? STDIN_FILENO : open(file, O_RDONLY);
-    if (fd < 0 || fstat(fd, &st)) { complain("%s: %s", file, strerror(errno)); return 0; }
+    fd = is_stdin ? STDIN_FILENO : open(target, O_RDONLY | (walked ? O_NOFOLLOW | O_NONBLOCK : 0));
+    if (fd < 0 || fstat(fd, &st)) { complain("%s: %s", name, strerror(errno)); return 0; }
     if (S_ISDIR(st.st_mode)) {
         complain("%s: is a directory (use -r)", name);
         ok = 0;
@@ -376,7 +409,7 @@ process(const char *file, sizes *z)
     } else if (opt.dry_run) {
         ok = stream(fd, name, NULL, NULL, z);
     } else if (opt.in_place || opt.output) {
-        ok = replace(fd, name, opt.in_place ? file : opt.output, z);
+        ok = replace(fd, name, opt.in_place ? target : opt.output, walked, z);
     } else {
         ok = stream(fd, name, stdout, "standard output", z);
     }
@@ -388,15 +421,25 @@ process(const char *file, sizes *z)
 /* ------------------------------------------------------------------ */
 /* the list of files                                                   */
 
-static struct { char **name; size_t n, cap; int failed; } list;
+static struct {
+    char  **name;
+    size_t *root;     /* length of the directory it was found under, or NAMED */
+    size_t  n, cap;
+    size_t  walk;     /* the value for what visit() finds */
+    int     failed;
+} list;
+
+#define NAMED ((size_t) -1)
 
 static void
-list_add(const char *name)
+list_add(const char *name, size_t root)
 {
     if (list.n == list.cap) {
         list.cap = list.cap ? 2 * list.cap : 64;
         list.name = need(realloc(list.name, list.cap * sizeof(*list.name)));
+        list.root = need(realloc(list.root, list.cap * sizeof(*list.root)));
     }
+    list.root[list.n] = root;
     list.name[list.n++] = need(strdup(name));
 }
 
@@ -410,7 +453,7 @@ visit(const char *path, const struct stat *st, int type, struct FTW *f)
         complain("%s: %s", path, strerror(EACCES));
         list.failed = 1;
     } else if (type == FTW_F && dot && (!strcasecmp(dot, ".html") || !strcasecmp(dot, ".htm"))) {
-        list_add(path);
+        list_add(path, list.walk);
     }
     return 0;
 }
@@ -521,7 +564,7 @@ main(int argc, char **argv)
     uint32_t rounds = 0;
     sizes    total = { 0, 0 };
     size_t   i;
-    int      c, failed;
+    int      c, failed, home = -1;
 
     opt.chunk = CHUNK;
     flick_cfg_default(&opt.cfg);
@@ -578,17 +621,20 @@ main(int argc, char **argv)
 
         if (opt.recursive && !stat(argv[optind], &st) && S_ISDIR(st.st_mode)) {
             /* a symlink given by name is followed, those inside are left alone */
-            char *dir = need(malloc(strlen(argv[optind]) + 3));
+            char  *dir = need(malloc(strlen(argv[optind]) + 3));
+            size_t n;
 
             strcpy(dir, argv[optind]);
+            for (n = strlen(dir); n > 1 && dir[n - 1] == '/'; n--) dir[n - 1] = '\0';
             if (!lstat(dir, &st) && S_ISLNK(st.st_mode)) strcat(dir, "/.");
+            list.walk = strcmp(dir, "/") ? strlen(dir) : 0;
             if (nftw(dir, visit, 32, FTW_PHYS)) {
                 complain("%s: %s", dir, strerror(errno));
                 list.failed = 1;
             }
             free(dir);
         } else {
-            list_add(argv[optind]);
+            list_add(argv[optind], NAMED);
         }
     }
     if (rounds) {
@@ -598,23 +644,31 @@ main(int argc, char **argv)
     }
     if (!opt.recursive && !list.n) {
         if (opt.in_place) bad_usage("%s needs files", "-i");
-        list_add("-");
+        list_add("-", NAMED);
     }
     if (list.n > 1 && !opt.in_place && !opt.dry_run) bad_usage("%s: several files need -i", list.name[1]);
 
     for (i = 0; i < sizeof(signals) / sizeof(signals[0]); i++)
         if (signal(signals[i], SIG_IGN) != SIG_IGN) signal(signals[i], on_signal);
 
+    if (opt.recursive && (home = open(".", O_RDONLY | O_DIRECTORY)) < 0) {
+        complain("current directory: %s", strerror(errno));
+        return EX_FILE;
+    }
     failed = list.failed;
     for (i = 0; i < list.n; i++) {
-        sizes z;
+        const char *file = list.name[i], *target = file;
+        int         walked = list.root[i] != NAMED;
+        sizes       z;
 
-        if (process(list.name[i], &z)) {
+        if (walked) target = enter(file, list.root[i]);
+        if (target && process(file, target, walked, &z)) {
             total.in += z.in;
             total.out += z.out;
         } else {
             failed = 1;
         }
+        if (walked && fchdir(home)) { complain("%s", strerror(errno)); return EX_FILE; }
     }
     if (opt.verbose && list.n > 1) report("total", total);
     return failed ? EX_FILE : 0;
