@@ -78,11 +78,14 @@ function attrs(node) {
 
 // mode: 'collapse' keeps every whitespace run as one space, 'aggressive'
 // additionally ignores leading/trailing whitespace of text nodes.
-export function canon(html, mode) {
-  const doc = parse(html, { scriptingEnabled: false });
+// With scripting the parser reads <noscript> as raw text. What is in there is
+// not compared then, only that nothing got out.
+export function canon(html, mode, scripting = false) {
+  const doc = parse(html, { scriptingEnabled: scripting });
   const walk = (node, pre) => {
     if (node.nodeName === '#documentType') return ['!', node.name, node.publicId, node.systemId];
     const tag = node.tagName;
+    if (scripting && tag === 'noscript') return [tag, attrs(node), []];
     const kids = [];
     let text = null;
     const flush = () => {

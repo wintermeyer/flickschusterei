@@ -1792,7 +1792,11 @@ resolve_pending(flick *s, int kind, int id, unsigned fl, uint8_t *o)
                 omit = st == E_td || st == E_th || (endp && id == E_tr);
                 break;
             case E_head:
-                omit = kind == K_START || kind == K_END || kind == K_EOF;
+                /* with scripting, a <noscript> behind </head> opens the body and
+                   one before it does not; a <link> in between changes nothing */
+                omit = (kind == K_START && !(fl & EF_HEAD))
+                       || (kind == K_END && (id == E_body || id == E_html))
+                       || kind == K_EOF;
                 break;
             case E_body:
                 omit = kind == K_EOF || (kind == K_END && id == E_html);
@@ -2255,10 +2259,12 @@ start_effects(flick *s, int id, unsigned fl, uint16_t key, int self_close,
  * Copy an attribute value that will stand in the given quotes, and write
  * references as the character itself where they say nothing more:
  *   - always the one of the two quotes that is not around the value;
- *   - with `all` set also &lt; &gt;, and &amp; where the text after it cannot
+ *   - with `all` set also &gt;, and &amp; where the text after it cannot
  *     be read as a reference again. That is the case before "name=", which is
  *     what a query string looks like, and before anything that is neither a
  *     letter, a digit nor '#'.
+ * &lt; always stays. With scripting on, <noscript> is raw text to the parser,
+ * and "&lt;/noscript&gt;" in an attribute inside it would become its end.
  * Works in place. Returns the new length.
  */
 NOINLINE size_t
@@ -2280,7 +2286,7 @@ decode_refs(const uint8_t *v, size_t n, int quote, int all, uint8_t *d, int *see
             r = 6;
             c = '"';
         } else if (left >= 3 && v[2] == 't' && v[3] == ';' && (v[1] == 'l' || v[1] == 'g')) {
-            if (all) r = 4;
+            if (all && v[1] == 'g') r = 4;
             c = (v[1] == 'l') ? '<' : '>';
         } else if (left >= 4 && !memcmp(v + 1, "amp;", 4)) {
             const uint8_t *t = v + 5;
@@ -2858,6 +2864,10 @@ raw_emit(flick *s, const uint8_t *p, const uint8_t *end, uint8_t *o)
             case 0:
                 if (c == ' ' || c == '\t' || c == '\n' || c == '\r') continue;
                 if (c == '"') s->json_st = 1;
+                /* no JSON: hands off, or "< /script" becomes an end tag */
+                else if (c == '<') s->json_st = 3;
+                break;
+            case 3:
                 break;
             case 1:
                 if (c == '\\') s->json_st = 2;

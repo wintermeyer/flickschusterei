@@ -27,6 +27,7 @@ const TOK = [
   '<div>', '</div>', '<div>', '</div>', '<span>', '</span>', '<span>', '</span>', '<section>', '</section>', '<h2>', '</h2>', '<h3>', '</h3>',
   '<label>', '</label>', '<time>', '</time>', '<ul>', '</ul>', '<button>', '</button>', '<form>', '</form>', '<a>', '</a>', '</b>', '<dl>', '<dd>', '</dd>', '</dl>',
   '<!DOCTYPE html>', '&gt;', '&quot;', '&#39;', '&amp;', '<a href="?a=1&amp;b=2&amp;lt;">', '<i title="&lt;&amp;&gt;&#39;">',
+  '<noscript>', '<noscript>', '</noscript>', '<b title="&lt;/noscript&gt;&lt;i&gt;">', '<b class="&lt;/noscript&gt;  x">',
   '<title>', '</title>', '<textarea>', '</textarea>', '<pre>', '</pre>',
 ];
 const variants = [
@@ -64,7 +65,8 @@ for (let i = 0; i < count && bad < 10; i++) {
   for (const [args, mode] of variants) {
     if (mode === 'collapse' && TABLE_TEXT.test(src)) continue;
     const out = execFileSync(BIN, [...args, tmp], { stdio: ['ignore', 'pipe', 'pipe'] }).toString('utf8');
-    const d = firstDiff(scrub(canon(src, mode), mode), scrub(canon(out, mode), mode));
+    const diff = (js) => firstDiff(scrub(canon(src, mode, js), mode), scrub(canon(out, mode, js), mode));
+    const d = diff(false) ?? diff(true);
     if (d) {
       bad++;
       console.log(`FAIL [${args.join(' ')}]\n   in:  ${JSON.stringify(src)}\n   out: ${JSON.stringify(out)}\n   ${d}`);

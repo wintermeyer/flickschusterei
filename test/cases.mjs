@@ -51,7 +51,7 @@ export const cases = [
   ['entities: quot to single quotes', D, '<a data-x="{&quot;a&quot;:&#34;b&#x22;,&#X22;c&quot;:1}">x</a>', `<a data-x={"a":"b","c":1}>x</a>`],
   ['entities: apos to double quotes', D, `<a title='it&apos;s &#39;x&#x27;'>x</a>`, `<a title="it's 'x'">x</a>`],
   ['entities: both quotes present, untouched', D, `<a title="it's &quot;x&quot;">x</a>`, `<a title="it's &quot;x&quot;">x</a>`],
-  ['entities: other references stay', D, '<a title="&quot;a&amp;b&apos;&lt;&quot;">x</a>', `<a title='"a&amp;b&apos;<"'>x</a>`],
+  ['entities: other references stay', D, '<a title="&quot;a&amp;b&apos;&lt;&quot;">x</a>', `<a title='"a&amp;b&apos;&lt;"'>x</a>`],
   ['entities: amp before a query parameter', D, '<a href="/w?a=1&amp;b=2&amp;copy=3&amp;c&amp;#39;&amp;amp;&amp; d&amp;">x</a>', '<a href="/w?a=1&b=2&copy=3&amp;c&amp;#39;&amp;amp;& d&">x</a>'],
   ['entities: the quote that is not in use', D, '<a title="it&#39;s &apos;a&#x27; b">x</a><a title=\'a &quot;b&#34;\'>y</a>', `<a title="it's 'a' b">x</a><a title='a "b"'>y</a>`],
   ['entities: off', ['--disable', 'entities'], '<a href="?a=1&amp;b=2" title="&lt;">x</a>', '<a href=?a=1&amp;b=2 title=&lt;>x</a>'],
@@ -178,4 +178,7 @@ export const cases = [
   ['css: combinators need no space', [], '<style>a > b ~ c + d , e>  f{g:h}@media (width > 5px){a [b ~ =c]{d:-- >e}}</style>', '<style>a>b~c + d,e>f{g:h}@media (width>5px){a [b~ =c]{d:-- >e}}</style>'],
   ['</p> stays where the <p> is closed already', [], '<p><i>a<ul></ul></p><h3>x</h3><p><b>c<div></div></b></p><h3>y</h3>', '<p><i>a<ul></ul></p><h3>x</h3><p><b>c<div></div></b></p><h3>y'],
   ['</p> goes where the <p> is still open', [], '<div><p><button><div>a</div></button></p><p><b>c</b></p></div>', '<div><p><button><div>a</button><p><b>c</b>'],
+  ['noscript: no end tag out of an attribute', D, '<noscript><img alt="&lt;/noscript&gt;&lt;script&gt;x&lt;/script&gt;"></noscript>', '<noscript><img alt="&lt;/noscript>&lt;script>x&lt;/script>"></noscript>'],
+  ['json: no end tag out of broken JSON', D, '<script type="application/json">[ 1, 2 < /script> ]</script>', '<script type=application/json>[1,2< /script> ]</script>'],
+  ['</head> stays before what could stand in the head', D, '<head><title>x</title></head><link href=a><noscript>b</noscript>', '<title>x</title></head><link href=a><noscript>b</noscript>'],
 ];

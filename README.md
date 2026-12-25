@@ -16,7 +16,7 @@ transformation only removes bytes.
 - Drops optional start and end tags (`</p>`, `</li>`, `<body>`).
 - Shortens attributes: quotes, empty values, booleans, default `type`s,
   `&quot;` inside a value (`"{&quot;a&quot;:1}"` becomes `'{"a":1}'`).
-- Writes `&amp;`, `&lt;`, `&gt;` and quote references as the character where
+- Writes `&amp;`, `&gt;` and quote references as the character where
   the parser reads it the same (`href="?a=1&amp;b=2"` becomes `href=?a=1&b=2`).
 - Leans on the parser's error recovery (`lenient`): an end tag goes when the
   next end tag closes its element anyway, and at the end of the document.
@@ -149,22 +149,22 @@ cannot learn one by heart, and the fastest pass of each counts:
 
 | Page | Bytes | Saved | C | NEON | Gain |
 |---|---:|---:|---:|---:|---:|
-| spiegel.de | 1,854,849 | 3.0 % | 1.98 ms | 1.56 ms | 26 % |
-| tagesschau.de | 1,627,237 | 27.2 % | 1.15 ms | 0.66 ms | 75 % |
-| heise.de | 912,729 | 2.8 % | 0.78 ms | 0.55 ms | 41 % |
-| bbc.com/news | 386,723 | 3.3 % | 0.33 ms | 0.25 ms | 32 % |
-| Wikipedia article (en) | 372,595 | 6.1 % | 0.40 ms | 0.33 ms | 23 % |
-| GitHub repository page | 369,748 | 5.5 % | 0.35 ms | 0.28 ms | 26 % |
-| Apache manual page | 315,224 | 12.6 % | 0.50 ms | 0.35 ms | 41 % |
-| Python manual page | 257,722 | 7.0 % | 0.41 ms | 0.35 ms | 17 % |
-| apple.com | 253,564 | 6.8 % | 0.22 ms | 0.17 ms | 29 % |
-| MDN article | 214,573 | 21.3 % | 0.24 ms | 0.20 ms | 20 % |
-| wordpress.org | 185,833 | 5.2 % | 0.18 ms | 0.14 ms | 31 % |
-| PHP manual page | 122,079 | 22.9 % | 0.17 ms | 0.15 ms | 15 % |
-| Hacker News | 32,241 | 14.2 % | 0.05 ms | 0.04 ms | 11 % |
-| all 30 pages | 9,923,494 | 9.3 % | 10.13 ms | 7.62 ms | 33 % |
+| spiegel.de | 1,854,849 | 3.0 % | 2.06 ms | 1.56 ms | 32 % |
+| tagesschau.de | 1,627,237 | 27.1 % | 1.21 ms | 0.70 ms | 73 % |
+| heise.de | 912,729 | 2.8 % | 0.82 ms | 0.56 ms | 46 % |
+| bbc.com/news | 386,723 | 3.3 % | 0.36 ms | 0.27 ms | 34 % |
+| Wikipedia article (en) | 372,595 | 5.7 % | 0.42 ms | 0.33 ms | 28 % |
+| GitHub repository page | 369,748 | 5.5 % | 0.35 ms | 0.28 ms | 22 % |
+| Apache manual page | 315,224 | 12.6 % | 0.51 ms | 0.35 ms | 44 % |
+| Python manual page | 257,722 | 7.0 % | 0.42 ms | 0.33 ms | 26 % |
+| apple.com | 253,564 | 6.8 % | 0.23 ms | 0.18 ms | 26 % |
+| MDN article | 214,573 | 21.3 % | 0.25 ms | 0.21 ms | 20 % |
+| wordpress.org | 185,833 | 5.2 % | 0.19 ms | 0.15 ms | 29 % |
+| PHP manual page | 122,079 | 22.9 % | 0.17 ms | 0.15 ms | 16 % |
+| Hacker News | 32,241 | 14.2 % | 0.05 ms | 0.05 ms | 2 % |
+| all 30 pages | 9,923,494 | 9.2 % | 10.50 ms | 7.77 ms | 35 % |
 
-That is 979 MB/s in C and 1,303 MB/s with NEON. Pages with long attribute values
+That is 945 MB/s in C and 1,277 MB/s with NEON. Pages with long attribute values
 and long runs of text gain most; a page of short tags spends its time in the
 tag parser, which is C. The x86-64 code is checked for correctness only: there
 are no x86 timings yet.
@@ -177,8 +177,8 @@ reproduce.
 | | raw | gzip -6 | brotli -5 |
 |---|---:|---:|---:|
 | original | 9,923,494 | 1,671,799 | 1,361,233 |
-| Flickschusterei, defaults | 9,002,080 | 1,611,634 | 1,324,952 |
-| Flickschusterei, `comments all` | 8,966,693 | 1,608,707 | 1,322,286 |
+| Flickschusterei, defaults | 9,005,660 | 1,611,750 | 1,324,919 |
+| Flickschusterei, `comments all` | 8,970,273 | 1,608,822 | 1,322,266 |
 | minify-html 0.18.1, HTML only | 9,008,577 | 1,614,997 | 1,328,271 |
 | minify-html 0.18.1, with CSS and JS | 8,976,305 | 1,610,979 | 1,325,489 |
 | html-minifier-terser 7.2, HTML only | 9,345,449 | 1,626,174 | 1,332,061 |
@@ -186,8 +186,8 @@ reproduce.
 
 Most of these pages arrive minified already, so the totals understate what a
 hand-written template gains. minify-html removes every comment, so `comments
-all` is the like-for-like row. In the same run minify-html took 66 ms for the
-corpus and html-minifier-terser 1,106 ms (HTML only); both need the whole document in
+all` is the like-for-like row. In the same run minify-html took 69 ms for the
+corpus and html-minifier-terser 1,150 ms (HTML only); both need the whole document in
 memory.
 
 ### What `entities` and `lenient` add
@@ -199,13 +199,13 @@ chunks):
 
 | | raw | gzip -6 | brotli -5 | time | throughput |
 |---|---:|---:|---:|---:|---:|
-| defaults | 9,002,080 | 1,611,634 | 1,324,952 | 7.43 ms | 1,336 MB/s |
-| without `lenient` | 9,040,496 | 1,614,550 | 1,326,761 | 7.11 ms | 1,396 MB/s |
-| without `entities` | 9,019,108 | 1,612,645 | 1,325,706 | 7.33 ms | 1,354 MB/s |
-| without both | 9,057,462 | 1,615,553 | 1,327,573 | 6.99 ms | 1,420 MB/s |
+| defaults | 9,005,660 | 1,611,750 | 1,324,919 | 7.74 ms | 1,282 MB/s |
+| without `lenient` | 9,044,076 | 1,614,665 | 1,326,886 | 7.53 ms | 1,318 MB/s |
+| without `entities` | 9,019,115 | 1,612,649 | 1,325,706 | 7.79 ms | 1,274 MB/s |
+| without both | 9,057,469 | 1,615,557 | 1,327,578 | 7.33 ms | 1,355 MB/s |
 
-Together they take 55,382 bytes off the raw size (0.6 %), 3,919 after gzip
-and 2,621 after brotli, for 6 % more time. Dropped end tags compress well
+Together they take 51,809 bytes off the raw size (0.5 %), 3,807 after gzip
+and 2,659 after brotli, for 6 % more time. Dropped end tags compress well
 anyway, which is why the compressed gain is small. Timings vary by a few
 percent between runs; the table above and the page table come from different
 runs.
@@ -221,8 +221,8 @@ test/x86.sh            # needs Docker
 test/servers.sh        # needs Docker
 ```
 
-`make test` parses input and output with parse5 and compares the DOM, the
-JavaScript ASTs (acorn) and the CSS tokens (css-tree), for 146 hand-written
+`make test` parses input and output with parse5 and compares the DOM (with scripting on and off), the
+JavaScript ASTs (acorn) and the CSS tokens (css-tree), for 149 hand-written
 cases and the corpus in four configurations. Under AddressSanitizer each input
 is also cut into small chunks and must give the same bytes as in one piece.
 `make fuzz` mutates corpus pages and checks the same. `make soup` throws random

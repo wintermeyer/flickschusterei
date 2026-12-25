@@ -109,6 +109,8 @@ for (const f of files) {
     }
     const d = firstDiff(canon(src.toString('utf8'), mode), canon(out.toString('utf8'), mode));
     if (d) fail(`${label}: DOM differs at ${d}`);
+    const ds = firstDiff(canon(src.toString('utf8'), mode, true), canon(out.toString('utf8'), mode, true));
+    if (ds) fail(`${label}: DOM with scripting differs at ${ds}`);
     if (vname === 'default') { tin += src.length; tout += out.length; }
   }
 }

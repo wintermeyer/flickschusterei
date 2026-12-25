@@ -25,7 +25,7 @@ Two kinds of steps exist:
 | `</p>`, `</li>`, `<body>` and friends omitted | `end_tags`, `start_tags` | "Optional tags" in the syntax chapter |
 | `class="a"` becomes `class=a` | `attr_quotes` | unquoted attribute value syntax |
 | `"{&quot;a&quot;:1}"` becomes `'{"a":1}'` | `attr_entities` | the other quote needs no escaping |
-| `&amp;` `&lt;` `&gt;` and quotes decoded | `entities` | see below |
+| `&amp;` `&gt;` and quotes decoded | `entities` | see below |
 | CSS, JavaScript, JSON without comments and spare whitespace | `css`, `js`, `json` | their own token rules; nothing is renamed |
 
 ### `entities`
@@ -45,7 +45,12 @@ after it, which may be in the next chunk.
 In a quoted attribute value, `<` and `>` are ordinary, and so is the quote the
 value is not wrapped in:
 
-    title="a &lt; b &gt; c, it&#39;s"   becomes   title="a < b > c, it's"
+    title="a &gt; b, it&#39;s"   becomes   title="a > b, it's"
+
+`&lt;` stays, although the parser would not mind. With scripting on, the content
+of `<noscript>` is raw text up to the next `</noscript`, wherever it stands. A
+decoded `&lt;/noscript&gt;` in an attribute would end it, and what follows
+would run as markup.
 
 `&amp;` becomes `&` where the text after it cannot be read as a reference
 again. The standard's named character reference state has a rule for exactly
@@ -79,6 +84,12 @@ when the lexer decides whether a slash starts a regular expression.
 `</p>` with no open `<p>` creates an empty element. In `<p><i>a<ul></ul></p>`
 the `<ul>` has closed the paragraph already, with the `<i>` still open inside
 it, so that `</p>` is written. Code: `close_p()`.
+
+### `</head>`
+
+It stays before anything that may stand in the head, such as `<link>` or
+`<noscript>`. With scripting on, a `<noscript>` after `</head>` belongs to the
+body; without the end tag it would move into the head.
 
 ## Lenient steps
 
@@ -182,7 +193,7 @@ The byte counts are regex estimates over the minified test corpus (30 pages,
 
 ## How it is tested
 
-- `make test`: 146 hand-written cases, and 30 real pages in four
+- `make test`: 149 hand-written cases, and 30 real pages in four
   configurations. Input and output are parsed with parse5 and the trees
   compared. A second pass over the output must change nothing.
 - `make soup`: random strings of tags, text, comments and references,
