@@ -29,7 +29,7 @@ Two kinds of steps exist:
 | `class="a"` becomes `class=a` | `attr_quotes` | unquoted attribute value syntax |
 | `"{&quot;a&quot;:1}"` becomes `'{"a":1}'` | `attr_entities` | the other quote needs no escaping |
 | `&amp;` `&gt;` and quotes decoded | `entities` | see below |
-| `{"a":1}` becomes `{a:1}`, `\u002F` becomes `/` | `js_rewrite` | see below; level `max` |
+| `{"a":1}` becomes `{a:1}`, `\u002F` becomes `/`, `\u003C` becomes `<` | `js_rewrite` | see below; level `max` |
 | CSS, JavaScript, JSON without comments and spare whitespace | `css`, `js`, `json` | their own token rules; nothing is renamed |
 | `'it\'s'` becomes `"it's"` | `js_quotes` | same string value; level `max` |
 | Local variables renamed | `js_rename` | see below; level `max` |
@@ -96,7 +96,13 @@ cannot contain `</script>`, but use it for every slash. It becomes `/`, in JavaS
 and in JSON, unless a `<` or `pt` stands before it: `</script\u002F` would
 turn into an end tag. Template literals keep it: a tag
 function can see how they were written. nytimes.com has 16,503 of them.
-Code: `esc_run()`, feature `js_rewrite`.
+
+`\u003C` is `<` in the same way, and other minifiers turn every one into `<`.
+That can end the script: the HTML tokenizer looks at what follows a `<`. So it
+becomes `<` only where no `!`, `sc`, `/sc` or `/no` follows, which leaves
+`\u003C/script`, `\u003C/noscript`, `\u003Cscript` and `\u003C!--` as they
+are; a `\u002F` right behind the new `<` stays too. svelte.dev has 286 of them.
+Code: `esc_run()`, `lt_fits()`, feature `js_rewrite`.
 
 ### `{"a":1}` in JavaScript
 
@@ -236,7 +242,6 @@ to write.
 
 | Idea | Why not |
 |---|---|
-| `\u003C` to `<` in strings | 682 bytes after Brotli on 31 pages; it is what keeps a string from becoming a tag |
 | No renaming in scripts that are minified already | better on one page, worse on another, nothing in total |
 | Quotes around font names, `<meta charset>` for `http-equiv` | no gain after Brotli |
 | Base64 images to text | 140 bytes, on one page |
@@ -258,6 +263,15 @@ had 30 pages (9,923,494 bytes); those for JavaScript were counted on all 31.
   comment between them can add a space to the moved text.
 - A regular expression literal at the start of a line, after `let x` without a
   semicolon, is read as a division. Runs of spaces inside it shrink.
+
+### Whitespace and a formatting element that was closed for it
+
+In `<p><b>x<form> <title>` the `<form>` closes the `<p>` and with it the `<b>`.
+The parser remembers the `<b>` and opens it again at the next text, even text
+that is only whitespace. Without that whitespace the `<title>` would stand in
+no `<b>`. So once a formatting element (`a`, `b`, `i`, `em`, `strong` and nine
+more) is closed by another tag, the rest of the document gets `collapse`
+instead of `aggressive`. None of the 31 pages does this. Code: `st_lost()`.
 
 ## How it is tested
 

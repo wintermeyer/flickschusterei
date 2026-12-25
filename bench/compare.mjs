@@ -5,7 +5,7 @@
 // Usage: node compare.mjs [page...]
 import { readFileSync } from 'node:fs';
 import { dir, minify, num, pick, sizes, time, total } from './run.mjs';
-import { all, htmlOnly } from './tools.mjs';
+import { all, htmlOnly, noComments } from './tools.mjs';
 
 const pages = process.argv.slice(2);
 const names = pick(pages);
@@ -18,12 +18,13 @@ const tools = {
   'flickschusterei safe (default)': [],
   'flickschusterei standard': ['--level', 'standard'],
   'flickschusterei max': ['--level', 'max'],
-  'flickschusterei max, comments all': ['--level', 'max', '--comments', 'all'],
   ...htmlOnly,
   ...all,
+  'flickschusterei max, no comments': ['--level', 'max', '--comments', 'all'],
+  ...noComments,
 };
 
-const table = (...cells) => console.log(cells[0].padEnd(38) + cells.slice(1).map((c) => String(c).padStart(12)).join(''));
+const table = (...cells) => console.log(cells[0].padEnd(46) + cells.slice(1).map((c) => String(c).padStart(12)).join(''));
 console.log(`${names.length} pages, ${num(docs.reduce((n, b) => n + b.length, 0))} bytes\n`);
 table('tool', 'raw', 'gzip -6', 'brotli -5', 'failed', 'ms');
 for (const [name, tool] of Object.entries(tools)) {

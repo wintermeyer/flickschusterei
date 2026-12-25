@@ -15,27 +15,41 @@ never longer than the input.
 The home page of The New York Times, 1,571,327 bytes of HTML, through four
 minifiers. *Transfer* is what travels to the visitor: servers compress HTML,
 the browser unpacks it, and these numbers are the page after Brotli. *Saved* is
-how much smaller that download gets.
+how much smaller that download gets. *Time* is what the minifier needs for the
+page, and the last column sets it against Flickschusterei at `max`.
 
-| | Page | Transfer (Brotli) | Saved | Time per page |
-|---|---:|---:|---:|---:|
-| original | 1,571,327 | 167,389 | | |
-| **Flickschusterei, `safe`** (default) | 1,570,496 | 167,574 | -0.1 % | 0.32 ms |
-| **Flickschusterei, `standard`** | 1,537,941 | 163,814 | 2.1 % | 1.29 ms |
-| **Flickschusterei, `max`** | 1,399,683 | 159,342 | 4.8 % | 4.80 ms |
-| **Flickschusterei, `max`, all comments removed** | 1,398,422 | 159,147 | **4.9 %** | 4.85 ms |
-| minify-html, HTML only | 1,547,757 | 167,054 | 0.2 % | 4.1 ms |
-| minify-html, with CSS and JS | 1,410,019 | 162,646 | 2.8 % | 13.2 ms |
-| tdewolff/minify, with CSS and JS | 1,401,591 | 159,597 | 4.7 % | 17.0 ms |
-| html-minifier-terser, HTML only | 1,549,170 | 166,921 | 0.3 % | 73.4 ms |
-| html-minifier-terser, with CSS and JS | 1,402,839 | 159,209 | 4.9 % | 675 ms |
+| | Page | Transfer (Brotli) | Saved | Time | Time, `max` = 100 % |
+|---|---:|---:|---:|---:|---:|
+| original | 1,571,327 | 167,389 | | | |
+| **Flickschusterei, `safe`** (default) | 1,570,496 | 167,574 | -0.1 % | 0.29 ms | 6 % |
+| **Flickschusterei, `standard`** | 1,537,941 | 163,814 | 2.1 % | 1.33 ms | 29 % |
+| **Flickschusterei, `max`** | 1,399,683 | 159,342 | **4.8 %** | 4.54 ms | 100 % |
+| minify-html, HTML only | 1,549,247 | 167,257 | 0.1 % | 4.1 ms | 90 % |
+| minify-html, with CSS and JS | 1,411,509 | 162,662 | 2.8 % | 13.3 ms | 293 % |
+| tdewolff/minify, with CSS and JS | 1,403,081 | 159,890 | 4.5 % | 17.6 ms | 388 % |
+| html-minifier-terser, HTML only | 1,550,331 | 167,106 | 0.2 % | 74.2 ms | 1,634 % |
+| html-minifier-terser, with CSS and JS | 1,404,000 | 159,529 | 4.7 % | 678 ms | 14,938 % |
+
+All of them keep the 142 comments that this page needs: React, Vue and Svelte
+find their place in server-rendered HTML by comments like `<!---->` and
+`<!--[-->`. Left to themselves the other tools delete every comment, and the
+page no longer hydrates. That bug buys them up to 320 bytes. For a page
+without such a framework, the same contest with every comment removed:
+
+| | Page | Transfer (Brotli) | Saved | Time | Time, `max` = 100 % |
+|---|---:|---:|---:|---:|---:|
+| **Flickschusterei, `max`, `comments all`** | 1,398,422 | 159,147 | **4.9 %** | 4.55 ms | 100 % |
+| minify-html, with CSS and JS | 1,410,019 | 162,646 | 2.8 % | 13.5 ms | 297 % |
+| tdewolff/minify, with CSS and JS | 1,401,591 | 159,597 | 4.7 % | 17.5 ms | 385 % |
+| html-minifier-terser, with CSS and JS | 1,402,839 | 159,209 | 4.9 % | 698 ms | 15,347 % |
 
 What that means:
 
-- **It is the smallest and the fastest,** by a hair against
-  html-minifier-terser, which needs 139 times as long. The other tools remove
-  every comment. `max` alone keeps those that React, Vue and Svelte need, and
-  ends up 133 bytes behind it.
+- **It gives the smallest download both ways,** 187 bytes ahead of
+  html-minifier-terser with the comments and 62 without them.
+- **It is the fastest by far.** The tool that comes closest in size needs 149
+  times as long. Only minify-html without CSS and JavaScript is a little
+  quicker than `max`, and it saves 0.1 %.
 - **`safe` does nothing for this page.** It finds 831 spare bytes, and Brotli
   happens to pack the shorter page 185 bytes worse. The command line tool can
   rule that out ([Never larger](#never-larger)).
@@ -283,25 +297,25 @@ cannot learn one by heart, and the fastest pass of each counts:
 
 | Page | Bytes | Saved | C | NEON | Gain |
 |---|---:|---:|---:|---:|---:|
-| spiegel.de | 1,854,849 | 3.4 % | 4.27 ms | 3.75 ms | 14 % |
-| tagesschau.de | 1,627,237 | 30.4 % | 1.79 ms | 1.20 ms | 49 % |
-| nytimes.com | 1,571,327 | 10.9 % | 5.21 ms | 5.03 ms | 4 % |
-| heise.de | 912,729 | 3.3 % | 1.28 ms | 0.99 ms | 30 % |
-| bbc.com/news | 386,723 | 3.5 % | 0.45 ms | 0.36 ms | 25 % |
-| Wikipedia article (en) | 372,595 | 5.9 % | 0.48 ms | 0.39 ms | 24 % |
-| GitHub repository page | 369,748 | 5.8 % | 0.58 ms | 0.49 ms | 18 % |
-| Apache manual page | 315,224 | 12.6 % | 0.57 ms | 0.41 ms | 40 % |
-| Python manual page | 257,722 | 7.1 % | 0.48 ms | 0.39 ms | 23 % |
-| apple.com | 253,564 | 7.4 % | 0.42 ms | 0.36 ms | 17 % |
-| MDN article | 214,573 | 21.5 % | 0.30 ms | 0.25 ms | 20 % |
-| wordpress.org | 185,833 | 5.8 % | 0.32 ms | 0.28 ms | 16 % |
-| nginx documentation | 157,542 | 29.2 % | 0.25 ms | 0.19 ms | 32 % |
-| PHP manual page | 122,079 | 23.4 % | 0.21 ms | 0.19 ms | 16 % |
+| spiegel.de | 1,854,849 | 3.4 % | 3.80 ms | 3.26 ms | 17 % |
+| tagesschau.de | 1,627,237 | 30.4 % | 1.82 ms | 1.24 ms | 47 % |
+| nytimes.com | 1,571,327 | 10.9 % | 4.96 ms | 4.75 ms | 4 % |
+| heise.de | 912,729 | 3.3 % | 1.24 ms | 0.94 ms | 33 % |
+| bbc.com/news | 386,723 | 3.5 % | 0.46 ms | 0.35 ms | 29 % |
+| Wikipedia article (en) | 372,595 | 5.9 % | 0.48 ms | 0.39 ms | 25 % |
+| GitHub repository page | 369,748 | 7.0 % | 0.56 ms | 0.47 ms | 19 % |
+| Apache manual page | 315,224 | 12.6 % | 0.57 ms | 0.41 ms | 38 % |
+| Python manual page | 257,722 | 7.1 % | 0.48 ms | 0.40 ms | 22 % |
+| apple.com | 253,564 | 7.4 % | 0.40 ms | 0.33 ms | 24 % |
+| MDN article | 214,573 | 21.5 % | 0.30 ms | 0.25 ms | 22 % |
+| wordpress.org | 185,833 | 5.8 % | 0.32 ms | 0.27 ms | 19 % |
+| nginx documentation | 157,542 | 29.2 % | 0.25 ms | 0.18 ms | 33 % |
+| PHP manual page | 122,079 | 23.4 % | 0.21 ms | 0.17 ms | 22 % |
 | Hacker News | 32,241 | 14.2 % | 0.06 ms | 0.05 ms | 11 % |
-| all 31 pages | 11,494,821 | 10.3 % | 21.58 ms | 18.35 ms | 18 % |
+| all 31 pages | 11,494,821 | 10.4 % | 20.74 ms | 17.36 ms | 20 % |
 
-That is 533 MB/s in C and 627 MB/s with NEON. The parser behind `js_rename` and
-`js_syntax` is C and takes 28 % of the time. Pages with long attribute values
+That is 554 MB/s in C and 662 MB/s with NEON. The parser behind `js_rename` and
+`js_syntax` is C and takes 25 % of the time. Pages with long attribute values
 and long runs of text gain most; a page of short tags spends its time in the
 tag parser, which is C. The x86-64 code is checked for correctness only: there
 are no x86 timings yet.
@@ -314,28 +328,33 @@ reproduce.
 | | raw | Brotli | saved after Brotli | time |
 |---|---:|---:|---:|---:|
 | original | 11,494,821 | 1,528,622 | | |
-| Flickschusterei, `safe` | 11,224,959 | 1,510,396 | 1.2 % | 5.73 ms |
-| Flickschusterei, `standard` | 10,640,593 | 1,492,272 | 2.4 % | 9.50 ms |
-| Flickschusterei, `max` | 10,307,240 | 1,477,031 | 3.4 % | 18.3 ms |
-| Flickschusterei, `max` and `comments all` | 10,270,547 | 1,474,211 | 3.6 % | 18.4 ms |
-| minify-html 0.18.1, HTML only | 10,556,334 | 1,495,325 | 2.2 % | 71.1 ms |
-| minify-html 0.18.1, with CSS and JS | 10,386,324 | 1,488,135 | 2.6 % | 98.3 ms |
-| tdewolff/minify 2.24.8, with CSS and JS | 10,293,529 | 1,490,530 | 2.5 % | 130 ms |
-| html-minifier-terser 7.2, HTML only | 10,894,619 | 1,498,982 | 1.9 % | 1,226 ms |
-| html-minifier-terser 7.2, with CSS and JS | 10,710,892 | 1,486,894 | 2.7 % | 2,634 ms |
+| Flickschusterei, `safe` | 11,224,959 | 1,510,396 | 1.2 % | 5.20 ms |
+| Flickschusterei, `standard` | 10,640,593 | 1,492,272 | 2.4 % | 9.84 ms |
+| Flickschusterei, `max` | 10,298,790 | 1,476,515 | 3.4 % | 17.4 ms |
+| minify-html 0.18.1, HTML only | 10,598,396 | 1,500,171 | 1.9 % | 70.8 ms |
+| minify-html 0.18.1, with CSS and JS | 10,428,386 | 1,492,574 | 2.4 % | 95.6 ms |
+| tdewolff/minify 2.24.8, with CSS and JS | 10,335,893 | 1,495,396 | 2.2 % | 128 ms |
+| html-minifier-terser 7.2, HTML only | 10,929,926 | 1,501,549 | 1.8 % | 1,214 ms |
+| html-minifier-terser 7.2, with CSS and JS | 10,746,199 | 1,489,696 | 2.5 % | 2,682 ms |
+| *every comment removed:* | | | | |
+| Flickschusterei, `max` and `comments all` | 10,262,097 | 1,473,706 | 3.6 % | 17.4 ms |
+| minify-html 0.18.1, with CSS and JS | 10,386,324 | 1,488,135 | 2.6 % | 95.5 ms |
+| tdewolff/minify 2.24.8, with CSS and JS | 10,293,529 | 1,490,530 | 2.5 % | 128 ms |
+| html-minifier-terser 7.2, with CSS and JS | 10,710,892 | 1,486,894 | 2.7 % | 2,682 ms |
 
 Most of these pages arrive minified already, so the totals understate what a
-hand-written template gains. minify-html removes every comment, so `comments
-all` is the like-for-like row. The other tools need the whole document in memory.
+hand-written template gains. In the upper rows every tool keeps the comments
+that frameworks hydrate by (`bench/tools.mjs`); minify-html and tdewolff/minify
+can only keep all comments or none. The other tools need the whole document in
+memory.
 
-With `comments all` it gives the smallest download on 26 of the 31 pages
-(`node bench/pages.mjs`). On
-phoenixframework.org and zeit.de another tool is up to 9 bytes ahead, on
-hexdocs.pm 65, on the Cloudflare page of stackoverflow.com 124 and on svelte.dev
-225. tdewolff/minify decodes a
-Base64 image in the first of these two and turns `\u003C` in strings into `<` in the
-second. Flickschusterei leaves `\u003C` alone, because it keeps such strings from becoming tags
-([more ideas left out](docs/transformations.md#looked-at-and-left-out)).
+Either way it gives the smallest download on 26 of the 31 pages
+(`node bench/pages.mjs`). On phoenixframework.org and zeit.de another tool is
+up to 9 bytes ahead, on hexdocs.pm and svelte.dev 65, on the Cloudflare page of
+stackoverflow.com 124. html-minifier-terser moves constants to where they are
+used on hexdocs.pm, and tdewolff/minify writes a Base64 image as text on the
+Cloudflare page
+([ideas left out](docs/transformations.md#looked-at-and-left-out)).
 
 ### What the bolder features add
 
@@ -344,15 +363,15 @@ one core, 16 KiB chunks):
 
 | | raw | Brotli | time | throughput |
 |---|---:|---:|---:|---:|
-| `safe` | 11,224,959 | 1,510,396 | 5.78 ms | 1,990 MB/s |
-| `standard` | 10,640,593 | 1,492,272 | 9.51 ms | 1,209 MB/s |
-| `max` | 10,307,240 | 1,477,031 | 18.41 ms | 625 MB/s |
-| `max` without `js_rename` | 10,314,710 | 1,478,006 | 17.51 ms | 657 MB/s |
-| `max` without `js_syntax` | 10,309,587 | 1,477,049 | 18.15 ms | 633 MB/s |
-| `max` without `js_rewrite` | 10,437,269 | 1,480,306 | 18.09 ms | 636 MB/s |
-| `max` without `svg_path` | 10,360,403 | 1,480,553 | 16.31 ms | 705 MB/s |
-| `max` without `lenient` | 10,351,988 | 1,479,375 | 17.94 ms | 641 MB/s |
-| `max` without `entities` | 10,321,487 | 1,477,847 | 18.29 ms | 629 MB/s |
+| `safe` | 11,224,959 | 1,510,396 | 5.15 ms | 2,231 MB/s |
+| `standard` | 10,640,593 | 1,492,272 | 9.71 ms | 1,184 MB/s |
+| `max` | 10,298,790 | 1,476,515 | 17.47 ms | 658 MB/s |
+| `max` without `js_rename` | 10,306,260 | 1,477,501 | 16.80 ms | 684 MB/s |
+| `max` without `js_syntax` | 10,301,137 | 1,476,525 | 17.35 ms | 662 MB/s |
+| `max` without `js_rewrite` | 10,437,269 | 1,480,306 | 17.14 ms | 671 MB/s |
+| `max` without `svg_path` | 10,351,953 | 1,480,038 | 15.64 ms | 735 MB/s |
+| `max` without `lenient` | 10,343,538 | 1,478,829 | 17.12 ms | 671 MB/s |
+| `max` without `entities` | 10,313,037 | 1,477,308 | 17.35 ms | 663 MB/s |
 
 The scripts of these pages are mostly minified already, so `js_rename` finds
 little. Most of the gain of

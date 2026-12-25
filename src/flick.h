@@ -74,7 +74,7 @@ extern "C" {
 
 #define FLICK_F_ENTITIES    0x100000u /* &amp; &gt; &quot; &#39; become the character where that is safe */
 #define FLICK_F_LENIENT     0x200000u /* lean on the parser's error recovery, see docs/transformations.md */
-#define FLICK_F_JS_REWRITE  0x400000u /* {"a":1} -> {a:1} in JS, "\u002F" -> "/" in JS and JSON */
+#define FLICK_F_JS_REWRITE  0x400000u /* {"a":1} -> {a:1} in JS; "\u002F" -> "/", "\u003C" -> "<" in JS and JSON */
 #define FLICK_F_SVG_PATH    0x800000u /* shorter numbers in <path d> and <polygon points>, same values */
 #define FLICK_F_SVG_XMLNS  0x1000000u /* drop the xmlns of an inline <svg>, which the parser ignores */
 #define FLICK_F_SVG_CLOSE  0x2000000u /* <path></path> -> <path/> */

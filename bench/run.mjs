@@ -18,11 +18,14 @@ export function pick(pages) {
 
 export const minify = (args, file) => execFileSync(flick, [...args, dir + file], { maxBuffer: 1 << 28 });
 
+/** Brotli at quality 5, a usual setting for pages compressed on the fly. */
+export const brotli = (d) => brotliCompressSync(d, { params: { [constants.BROTLI_PARAM_QUALITY]: 5 } });
+
 /** Sizes of a list of documents: raw, and at typical on-the-fly levels. */
 export function sizes(docs) {
   const sum = (f) => num(docs.reduce((n, d) => n + f(d).length, 0));
   return [sum((d) => d), sum((d) => gzipSync(d, { level: 6 })),
-    sum((d) => brotliCompressSync(d, { params: { [constants.BROTLI_PARAM_QUALITY]: 5 } }))];
+    sum(brotli)];
 }
 
 /** configs: argument lists. Returns, per config, a map file -> { bytes, out, us }. */

@@ -50,7 +50,7 @@ function form(x, names) {
     } else if (k === 'property' && !x.computed) {
       y.property = `${x.property.type} ${x.property.name}`;
     } else if (k === 'directive') {
-      y.directive = x.directive.replace(/\\u002f/gi, '/').replace(/\\(["'])/g, '$1');
+      y.directive = x.directive.replace(/\\u002f/gi, '/').replace(/\\u003c/gi, '<').replace(/\\(["'])/g, '$1');
     } else if (HAS_BODY.test(x.type) && x[k]?.type === 'BlockStatement') {
       const body = split(x[k].body);
       // "{ var a; var b }" may have become "var a,b"

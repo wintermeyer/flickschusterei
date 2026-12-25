@@ -73,6 +73,7 @@ static flick_set SET_CSS;    /* what css_feed() has to look at one by one */
 #define C_ENDS   0x98u /* whitespace and > : what really ends an unquoted value */
 
 static void kw_tables_init(void);
+static void fmt_keys_init(void);
 static void css_tables_init(void);
 
 int
@@ -131,6 +132,7 @@ flick_global_init(void)
     flick_set_init(&SET_JSON, "\"\\");
     flick_set_init(&SET_CSS, " \t\n\r\f/;\"'\\(");
     flick_attr_classes(&CLS_ATTR);
+    fmt_keys_init();
     g_cpu = flick_cpu_detect();
     flick_dsp_init(g_cpu);
     g_init = 1;
@@ -527,6 +529,28 @@ name_key(int id, name16 k)
     return (uint16_t) (id ? (unsigned) id : 0x8000u | kw_hash(k, 15));
 }
 
+/* the keys of the formatting elements, which the parser keeps a list of */
+static uint16_t FMT_KEYS[14];
+
+static void
+fmt_keys_init(void)
+{
+    static const char *const names[14] = {
+        "a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u"
+    };
+    unsigned i;
+
+    for (i = 0; i < 14; i++) {
+        uint8_t buf[32] = { 0 };
+        size_t  n = strlen(names[i]);
+        name16  k;
+
+        memcpy(buf, names[i], n);
+        k = name_load(buf, n, buf + sizeof(buf));
+        FMT_KEYS[i] = name_key(el_lookup(k), k);
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /* JS lexer: drops comments and whitespace, renames nothing            */
 
@@ -534,23 +558,53 @@ name_key(int id, name16 k)
  * "\u002F" in a string is "/" and nothing else. Serializers write it so that
  * no "</script" can come up in the data they embed, and use it for every
  * slash in there. It stays behind a '<', and behind "pt": "</script\u002F" and
- * "</noscript\u002F" would become end tags. While we do not know what follows
- * the backslash, the first `held` bytes of it wait here.
+ * "</noscript\u002F" would become end tags.
+ *
+ * "\u003C" is '<' in the same way. The tokenizer of HTML cares about a '<' in
+ * a script only for what follows it: "</script", "</noscript", "<script" and
+ * "<!--". So it stays in front of '!', "sc", "/sc" and "/no", and "\u002F"
+ * behind it stays as above.
+ *
+ * While we do not know how an escape goes on, the first `held` bytes of it
+ * wait here: up to six of the escape, then up to two that follow "\u003C".
  */
-static const char USLASH[] = "\\u002F";
-
 typedef struct {
     uint8_t held;
+    uint8_t lt;     /* with five or more held: it is "\u003", not "\u002" */
+    uint8_t low;    /* with six or more held: 'c', not 'C' */
+    uint8_t la[2];  /* with seven or eight held: what follows the escape */
     uint8_t prev;   /* the last byte written inside the string */
     uint8_t prev2;  /* and the one before it */
     uint8_t on;     /* FLICK_F_JS_REWRITE */
 } str_esc;
 
+/* must "\u002F" stay? */
 INLINE int
 esc_stays(const str_esc *e)
 {
-    return !e->on || e->prev == '<'
-           || ((e->prev | 0x20) == 't' && (e->prev2 | 0x20) == 'p');
+    return e->prev == '<' || ((e->prev | 0x20) == 't' && (e->prev2 | 0x20) == 'p');
+}
+
+/*
+ * How a '<' and the bytes behind it go together: 0 it must stay an escape,
+ * 1 it may be written, 2 the next byte decides. n of the bytes are known.
+ */
+INLINE int
+lt_fits(const uint8_t *q, unsigned n)
+{
+    unsigned a = q[0] | 0x20;
+
+    if (q[0] == '!') return 0;
+    if (q[0] == '/') {
+        if (n < 2) return 2;
+        a = q[1] | 0x20;
+        if (a != 's' && a != 'n') return 1;
+        if (n < 3) return 2;
+        return (q[2] | 0x20) != (a == 's' ? 'c' : 'o');
+    }
+    if (a != 's') return 1;
+    if (n < 2) return 2;
+    return (q[1] | 0x20) != 'c';
 }
 
 /* n bytes that end at o were written */
@@ -567,10 +621,36 @@ esc_note(str_esc *e, const uint8_t *o, size_t n)
 INLINE uint8_t *
 esc_flush(str_esc *e, uint8_t *o)
 {
-    memcpy(o, USLASH, e->held);
-    o += e->held;
+    static const char start[] = "\\u00";
+    unsigned          n = e->held;
+
+    memcpy(o, start, n < 4 ? n : 4);
+    if (n > 4) o[4] = e->lt ? '3' : '2';
+    if (n > 5) o[5] = e->low ? 'c' : 'C';
+    if (n > 6) { o[6] = e->la[0]; o[7] = e->la[1]; }
+    e->held = 0;
+    return o + n;
+}
+
+/* a '<' for the "\u003C" that waited, then what followed it */
+INLINE uint8_t *
+esc_lt(str_esc *e, uint8_t *o)
+{
+    unsigned n = e->held - 6u;
+
+    *o++ = '<';
+    memcpy(o, e->la, 2);
+    o += n;
+    esc_note(e, o, n + 1);
     e->held = 0;
     return o;
+}
+
+/* the string ends here: nothing more follows a "\u003C" that waited */
+INLINE uint8_t *
+esc_end(str_esc *e, uint8_t *o)
+{
+    return e->held >= 6 ? esc_lt(e, o) : esc_flush(e, o);
 }
 
 /* p is at a backslash, or behind what is held of an escape */
@@ -580,10 +660,16 @@ esc_run(str_esc *e, const uint8_t *p, const uint8_t *end, uint8_t **po)
     uint8_t *o = *po;
 
     if (!e->held) {
-        if (!esc_stays(e) && end - p >= 6 && !memcmp(p, USLASH, 5) && (p[5] | 0x20) == 'f') {
-            *o = e->prev = '/';
-            *po = o + 1;
-            return p + 6;
+        if (e->on && end - p >= 9 && !memcmp(p, "\\u00", 4)) {
+            uint8_t c = 0;
+
+            if (p[4] == '2' && (p[5] | 0x20) == 'f' && !esc_stays(e)) c = '/';
+            else if (p[4] == '3' && (p[5] | 0x20) == 'c' && lt_fits(p + 6, 3)) c = '<';
+            if (c) {
+                *o = e->prev = c;
+                *po = o + 1;
+                return p + 6;
+            }
         }
         e->held = 1;
         p++;
@@ -591,7 +677,7 @@ esc_run(str_esc *e, const uint8_t *p, const uint8_t *end, uint8_t **po)
     while (p < end) {
         uint8_t c = *p;
 
-        if (e->held == 1 && (c != 'u' || esc_stays(e))) {
+        if (e->held == 1 && (c != 'u' || !e->on)) {
             /* some other escape: these two bytes belong together */
             o = esc_flush(e, o);
             *o++ = c;
@@ -599,17 +685,48 @@ esc_run(str_esc *e, const uint8_t *p, const uint8_t *end, uint8_t **po)
             p++;
             break;
         }
-        if (c != (uint8_t) USLASH[e->held] && !(e->held == 5 && c == 'f')) {
+        if (e->held >= 6) {
+            /* c follows "\u003C"; it is taken only if it does not decide */
+            unsigned n = e->held - 6u;
+            uint8_t  q[3];
+            int      fits;
+
+            q[0] = e->la[0]; q[1] = e->la[1];
+            q[n] = c;
+            fits = lt_fits(q, n + 1);
+            if (fits == 2) {
+                e->la[n] = c;
+                e->held++;
+                p++;
+                continue;
+            }
+            if (fits) {
+                o = esc_lt(e, o);
+            } else {
+                o = esc_flush(e, o);
+                e->prev = 'u';
+            }
+            break;
+        }
+        if (e->held == 4 && c == '3') {
+            e->lt = 1;
+        } else if (e->held == 4 && c == '2' && !esc_stays(e)) {
+            e->lt = 0;
+        } else if (e->held == 5 && e->lt && (c | 0x20) == 'c') {
+            e->low = c == 'c';
+        } else if (e->held == 5 && !e->lt && (c | 0x20) == 'f') {
+            *o++ = e->prev = '/';
+            e->held = 0;
+            p++;
+            break;
+        } else if (e->held > 3 || c != (uint8_t) "\\u00"[e->held]) {
+            /* not one of the two: what is written of it is no '<' and no "pt" */
             o = esc_flush(e, o);
             e->prev = 'u';
             break;
         }
         p++;
-        if (++e->held == 6) {
-            *o++ = e->prev = '/';
-            e->held = 0;
-            break;
-        }
+        e->held++;
     }
     *po = o;
     return p;
@@ -755,7 +872,7 @@ js_str_put(const uint8_t *v, const uint8_t *e, str_esc *esc, uint8_t *o)
         esc_note(esc, o, 1);
         p++;
     }
-    o = esc_flush(esc, o);
+    o = esc_end(esc, o);
     *o++ = q;
     return o;
 }
@@ -1714,6 +1831,7 @@ struct flick {
     uint8_t  pend_ws[PEND_MAX], pend_next, ws_keep, settle_ws;
     uint8_t  last_kind, last_id;
     uint8_t  stack_broken, pop_over;
+    uint8_t  fmt_lost;     /* see st_lost() */
     uint8_t  ckind, fs, fs_end;
     uint8_t  vt_end, vt_id, vt_last;
     uint16_t vt_key;
@@ -1822,6 +1940,26 @@ st_push(flick *s, uint16_t k)
 
 static int is_stopper(unsigned k);
 
+/*
+ * A formatting element that is closed by something else stays on the parser's
+ * list, and the next text brings it back, even text that is only whitespace.
+ * Where such whitespace goes, a start tag like <script> or <title> finds no
+ * element around it. So from here on whitespace is collapsed and no more.
+ */
+static void
+st_lost(flick *s, unsigned from)
+{
+    unsigned j, i;
+
+    for (j = from; j < s->sp; j++) {
+        for (i = 0; i < sizeof(FMT_KEYS) / sizeof(FMT_KEYS[0]); i++) {
+            if (s->stack[j] != FMT_KEYS[i]) continue;
+            s->fmt_lost = 1;
+            if (s->wsmode == FLICK_WS_AGGRESSIVE) s->wsmode = FLICK_WS_COLLAPSE;
+        }
+    }
+}
+
 NOINLINE int
 st_pop_far(flick *s, uint16_t k)
 {
@@ -1835,6 +1973,7 @@ st_pop_far(flick *s, uint16_t k)
             s->pop_over = 0;
             for (j = i + 1; j < s->sp; j++)
                 if (is_stopper(s->stack[j])) s->pop_over = 1;
+            st_lost(s, i + 1);
             s->sp = (uint16_t) i;
             return 1;
         }
@@ -1876,6 +2015,7 @@ close_p_far(flick *s)
     for (i = s->sp; i-- > 0; ) {
         switch (s->stack[i]) {
         case E_p:
+            st_lost(s, i + 1);
             s->sp = (uint16_t) i;
             s->p_open--;
             return 1;
@@ -3734,7 +3874,7 @@ comment_open(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po, int f
         } else {
             s->off = 0;
             s->f = s->cfg.flags;
-            s->wsmode = s->cfg.whitespace;
+            s->wsmode = s->fmt_lost && s->cfg.whitespace == FLICK_WS_AGGRESSIVE ? FLICK_WS_COLLAPSE : s->cfg.whitespace;
             s->cmode = s->cfg.comments;
         }
         keep = lt;
