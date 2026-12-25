@@ -20,6 +20,7 @@
 
 #include <stddef.h>
 #include <stdlib.h>
+#include <time.h>
 
 #include "flick.h"
 
@@ -53,6 +54,8 @@ typedef struct {
 typedef struct {
     flick                *s;
     apr_bucket_brigade *bb;
+    apr_off_t           in, out;
+    apr_uint64_t        ns;   /* spent in the minifier */
 } flickschusterei_ctx;
 
 static void *
@@ -128,9 +131,42 @@ destroy_stream(void *data)
     return APR_SUCCESS;
 }
 
+/* a clock for the note flickschusterei-time-ms: two reads for each piece */
+static apr_uint64_t
+now_ns(void)
+{
+#ifdef CLOCK_MONOTONIC
+    struct timespec ts;
+
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (apr_uint64_t) ts.tv_sec * 1000000000 + (apr_uint64_t) ts.tv_nsec;
+#else
+    return (apr_uint64_t) apr_time_now() * 1000;
+#endif
+}
+
+/* what LogFormat reads with %{flickschusterei-...}n, like the nginx variables */
+static void
+set_notes(request_rec *r, const flickschusterei_ctx *ctx)
+{
+    apr_uint64_t us = ctx->ns / 1000;
+
+    apr_table_setn(r->notes, "flickschusterei-bytes-in", apr_off_t_toa(r->pool, ctx->in));
+    apr_table_setn(r->notes, "flickschusterei-bytes-out", apr_off_t_toa(r->pool, ctx->out));
+    apr_table_setn(r->notes, "flickschusterei-time-ms",
+                   apr_psprintf(r->pool, "%" APR_UINT64_T_FMT ".%03d", us / 1000, (int) (us % 1000)));
+    if (ctx->in) {
+        apr_off_t n = (ctx->in - ctx->out) * 1000 / ctx->in;
+
+        apr_table_setn(r->notes, "flickschusterei-saved",
+                       apr_psprintf(r->pool, "%s%d.%d", n < 0 ? "-" : "", abs((int) n) / 10, abs((int) n) % 10));
+    }
+}
+
 static void
 append(flickschusterei_ctx *ctx, ap_filter_t *f, uint8_t *buf, apr_size_t n)
 {
+    ctx->out += (apr_off_t) n;
     if (n == 0) { free(buf); return; }
     APR_BRIGADE_INSERT_TAIL(ctx->bb,
         apr_bucket_heap_create((const char *) buf, n, free, f->c->bucket_alloc));
@@ -188,12 +224,17 @@ flickschusterei_filter(ap_filter_t *f, apr_bucket_brigade *bb)
         apr_bucket *e = APR_BRIGADE_FIRST(bb);
         const char *data;
         apr_size_t  len, n;
+        apr_uint64_t t0;
         uint8_t    *buf;
 
         if (APR_BUCKET_IS_EOS(e)) {
             buf = malloc(flick_bound(ctx->s, 0));
             if (!buf) return APR_ENOMEM;
-            append(ctx, f, buf, flick_finish(ctx->s, buf));
+            t0 = now_ns();
+            n = flick_finish(ctx->s, buf);
+            ctx->ns += now_ns() - t0;
+            append(ctx, f, buf, n);
+            set_notes(r, ctx);
             APR_BUCKET_REMOVE(e);
             APR_BRIGADE_INSERT_TAIL(ctx->bb, e);
             ap_remove_output_filter(f);
@@ -219,7 +260,10 @@ flickschusterei_filter(ap_filter_t *f, apr_bucket_brigade *bb)
         if (len) {
             buf = malloc(flick_bound(ctx->s, len));
             if (!buf) return APR_ENOMEM;
+            t0 = now_ns();
             n = flick_feed(ctx->s, (const uint8_t *) data, len, buf);
+            ctx->ns += now_ns() - t0;
+            ctx->in += (apr_off_t) len;
             append(ctx, f, buf, n);
         }
         apr_bucket_delete(e);

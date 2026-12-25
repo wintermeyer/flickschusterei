@@ -201,8 +201,29 @@ separately, and a single setting wins over the level.
 | `lenient`, `js_rewrite`, `js_quotes`, `js_rename`, `js_syntax`, `svg_path`, `svg_close`, `svg_xmlns` | `max` |
 | `sort_class`, `keep_newlines`, `keep_bang_comments` | never |
 
-`$flickschusterei_bytes_in`, `$flickschusterei_bytes_out` and
-`$flickschusterei_ratio` are available for the access log.
+### Logging what it does
+
+Nothing is logged unless you ask for it. Five variables describe each minified
+response:
+
+| Variable | |
+|---|---|
+| `$flickschusterei_bytes_in` | bytes of HTML that came in |
+| `$flickschusterei_bytes_out` | bytes that went out |
+| `$flickschusterei_saved` | the difference in percent of the input, like `10.9` |
+| `$flickschusterei_ratio` | input divided by output, like `$gzip_ratio` |
+| `$flickschusterei_time_ms` | time spent in the minifier, in milliseconds, like `4.541` |
+
+```nginx
+log_format flickschusterei '$uri $flickschusterei_bytes_in $flickschusterei_bytes_out '
+                           '$flickschusterei_saved $flickschusterei_time_ms';
+access_log /var/log/nginx/flickschusterei.log flickschusterei if=$flickschusterei_bytes_in;
+```
+
+`if=` leaves out the responses that were not minified. The sizes are those
+before gzip or Brotli, so the download shrinks by less than `saved` says;
+`$gzip_ratio` and `$bytes_sent` in the same line show what remains. The time
+is that of the minifier alone, not of the request.
 
 ## Apache
 
@@ -221,6 +242,14 @@ Also `FlickschustereiWhitespace`, `FlickschustereiComments`, `FlickschustereiTyp
 `FlickschustereiMaxTagSize` and `FlickschustereiMaxScriptSize`. The filter runs after `mod_include` and
 `mod_substitute` and before `mod_deflate`. Setting the environment variable
 `no-flickschusterei` skips a request.
+
+To log what it does, read the notes it leaves on each minified response. They
+mean the same as the [nginx variables](#logging-what-it-does):
+
+```apache
+LogFormat "%U %{flickschusterei-bytes-in}n %{flickschusterei-bytes-out}n %{flickschusterei-saved}n %{flickschusterei-time-ms}n" flickschusterei
+CustomLog logs/flickschusterei.log flickschusterei "expr=-n note('flickschusterei-bytes-in')"
+```
 
 ## Things to know
 

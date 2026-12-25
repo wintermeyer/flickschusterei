@@ -49,6 +49,7 @@ typedef struct {
     ngx_chain_t  *busy;
     off_t         in;
     off_t         out;
+    uint64_t      ns;          /* spent in the minifier */
     unsigned      done:1;
 } ngx_http_flickschusterei_ctx_t;
 
@@ -279,6 +280,24 @@ ngx_http_flickschusterei_header_filter(ngx_http_request_t *r)
 }
 
 
+/* a clock for $flickschusterei_time_ms: two reads for each buffer */
+static ngx_inline uint64_t
+ngx_http_flickschusterei_ns(void)
+{
+#if (NGX_HAVE_CLOCK_MONOTONIC)
+    struct timespec  ts;
+
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t) ts.tv_sec * 1000000000 + (uint64_t) ts.tv_nsec;
+#else
+    struct timeval  tv;
+
+    ngx_gettimeofday(&tv);
+    return (uint64_t) tv.tv_sec * 1000000000 + (uint64_t) tv.tv_usec * 1000;
+#endif
+}
+
+
 /* an output buffer of at least size bytes, recycled from ctx->free if possible */
 static ngx_chain_t *
 ngx_http_flickschusterei_get_buf(ngx_http_request_t *r,
@@ -326,6 +345,7 @@ static ngx_int_t
 ngx_http_flickschusterei_body_filter(ngx_http_request_t *r, ngx_chain_t *in)
 {
     size_t                      size, n;
+    uint64_t                    t0;
     ngx_int_t                   rc;
     ngx_buf_t                  *b, *ob;
     ngx_chain_t                *cl, *out, **ll, *nl;
@@ -365,6 +385,7 @@ ngx_http_flickschusterei_body_filter(ngx_http_request_t *r, ngx_chain_t *in)
         }
 
         ob = nl->buf;
+        t0 = ngx_http_flickschusterei_ns();
 
         if (size) {
             n = flick_feed(ctx->s, b->pos, size, ob->last);
@@ -380,6 +401,7 @@ ngx_http_flickschusterei_body_filter(ngx_http_request_t *r, ngx_chain_t *in)
             ctx->done = 1;
         }
 
+        ctx->ns += ngx_http_flickschusterei_ns() - t0;
         ctx->out += ob->last - ob->pos;
 
         ob->flush = b->flush;
@@ -425,6 +447,7 @@ ngx_http_flickschusterei_variable(ngx_http_request_t *r,
     ngx_http_variable_value_t *v, uintptr_t data)
 {
     off_t                       n;
+    uint64_t                    us;
     ngx_http_flickschusterei_ctx_t  *ctx;
 
     ctx = ngx_http_get_module_ctx(r, ngx_http_flickschusterei_filter_module);
@@ -445,6 +468,20 @@ ngx_http_flickschusterei_variable(ngx_http_request_t *r,
         break;
     case 1:
         v->len = ngx_sprintf(v->data, "%O", ctx->out) - v->data;
+        break;
+    case 3:
+        /* percent of the bytes that came in, before any compression */
+        if (ctx->in == 0) {
+            v->not_found = 1;
+            return NGX_OK;
+        }
+        n = (ctx->in - ctx->out) * 1000 / ctx->in;
+        v->len = ngx_sprintf(v->data, "%s%O.%O", n < 0 ? "-" : "",
+                             ngx_abs(n) / 10, ngx_abs(n) % 10) - v->data;
+        break;
+    case 4:
+        us = ctx->ns / 1000;
+        v->len = ngx_sprintf(v->data, "%uL.%03uL", us / 1000, us % 1000) - v->data;
         break;
     default:
         /* like $gzip_ratio: original size divided by the new size */
@@ -473,10 +510,12 @@ ngx_http_flickschusterei_add_variables(ngx_conf_t *cf)
     static ngx_str_t  names[] = {
         ngx_string("flickschusterei_bytes_in"),
         ngx_string("flickschusterei_bytes_out"),
-        ngx_string("flickschusterei_ratio")
+        ngx_string("flickschusterei_ratio"),
+        ngx_string("flickschusterei_saved"),
+        ngx_string("flickschusterei_time_ms")
     };
 
-    for (i = 0; i < 3; i++) {
+    for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
         var = ngx_http_add_variable(cf, &names[i], NGX_HTTP_VAR_NOCACHEABLE);
         if (var == NULL) {
             return NGX_ERROR;
