@@ -1,8 +1,9 @@
 // Size and speed of flick next to other HTML minifiers, over test/corpus.
 // Sizes are corpus totals; gzip -6 and brotli -5 are typical on-the-fly levels.
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { gzipSync, brotliCompressSync, constants } from 'node:zlib';
+import { ms, num, time, total } from './run.mjs';
 import minifyHtml from '@minify-html/node';
 import { minify as hmt } from 'html-minifier-terser';
 
@@ -31,7 +32,6 @@ const tools = {
     continueOnParseError: true })),
 };
 
-const fmt = (n) => n.toLocaleString('en-US');
 console.log(`${files.length} pages\n`);
 console.log('tool'.padEnd(34) + 'raw'.padStart(12) + 'gzip -6'.padStart(12) + 'brotli -5'.padStart(12) + 'failed'.padStart(8) + 'ms'.padStart(9));
 for (const [name, fn] of Object.entries(tools)) {
@@ -43,13 +43,9 @@ for (const [name, fn] of Object.entries(tools)) {
     ms += performance.now() - t0;
     raw += out.length; g += gz(out); b += br(out);
   }
-  console.log(name.padEnd(34) + fmt(raw).padStart(12) + fmt(g).padStart(12) + fmt(b).padStart(12) + String(failed).padStart(8) + fmt(Math.round(ms)).padStart(9));
+  console.log(name.padEnd(34) + num(raw).padStart(12) + num(g).padStart(12) + num(b).padStart(12) + String(failed).padStart(8) + num(Math.round(ms)).padStart(9));
 }
 
 // in-process throughput of the core, without process start-up
-let bytes = 0, sec = 0;
-for (const [f] of files) {
-  const m = /(\d+) -> \d+ bytes, (\d+) MB\/s/.exec(spawnSync(flick, ['--bench', '50', '--chunk', '16384', dir + f]).stderr.toString());
-  bytes += +m[1]; sec += +m[1] / (+m[2] * 1e6);
-}
-console.log(`\ncore throughput (16 KiB chunks, one core): ${Math.round(bytes / sec / 1e6)} MB/s`);
+const [core] = time([[]]);
+console.log(`\ncore (16 KiB chunks, one core): ${ms(total(core, 'us'))} ms, ${num(Math.round(total(core, 'bytes') / total(core, 'us')))} MB/s`);

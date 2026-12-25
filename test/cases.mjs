@@ -115,7 +115,7 @@ export const cases = [
   ['script end tag variants', D, '<script>a</SCRIPT  ><script>b</script x="y">', '<script>a</script><script>b</script>'],
 
   ['css basics', D, '<style>\n/* c */\na , b > c { color : red ; margin : 0 auto ; }\n@media ( min-width : 1px ) and (max-width:2px) { a :hover { x : y } }\n</style>',
-    '<style>a,b > c{color :red;margin :0 auto}@media (min-width :1px) and (max-width:2px){a :hover{x :y}}</style>'],
+    '<style>a,b>c{color :red;margin :0 auto}@media (min-width :1px) and (max-width:2px){a :hover{x :y}}</style>'],
   ['css strings and urls', D, '<style>a { content : "a  ;  }" ; background : url( a  b.png ) , url( "c  d" ) ; }</style>',
     '<style>a{content :"a  ;  }";background :url(a  b.png ),url("c  d")}</style>'],
   ['css calc and important', D, '<style>a { width : calc( 1px + 2px ) !important ; --x :  1px + 2px ; }</style>', '<style>a{width :calc(1px + 2px)!important;--x :1px + 2px}</style>'],
@@ -162,4 +162,20 @@ export const cases = [
   ['pre inside svg keeps whitespace from there on', D, '<p> a  b </p><svg><desc><pre>\n x </pre></desc><style> a { } </style></svg><p> c  d </p>', '<p>a b</p><svg><desc><pre>\n x </pre></desc><style> a { } </style></svg><p> c  d </p>'],
   ['js comment inside end tag', D, '<script>x = a </**//script>/.test(b)</script>', '<script>x=a< /script>/.test(b)</script>'],
   ['attribute name starting with =', D, '<a 0="" =onclick="1">k</a><a x="" =y="1">k</a>', '<a 0="" =onclick="1">k</a><a x="" =y="1">k</a>'],
+
+  // found by lexsoup.mjs
+  ['css: comment between a word and "(" keeps them apart', [], '<style>@media screen and/*x*/(color){a{b:c}}</style>', '<style>@media screen and/**/(color){a{b:c}}</style>'],
+  ['css: comment between number and "%"', [], '<style>a{b:5/*x*/%}</style>', '<style>a{b:5/**/%}</style>'],
+  ['css: comment next to punctuation goes', [], '<style>a/*x*/{b:/*y*/c/*z*/;d:e/*f*/}</style>', '<style>a{b:c;d:e}</style>'],
+  ['css: hex escape, comment, space', [], '<style>.\\a/*x*/ b{c:d}</style>', '<style>.\\a/**/ b{c:d}</style>'],
+  ['js: number with a trailing dot', [], '<script>x=1.\nlet c</script>', '<script>x=1.\nlet c</script>'],
+  ['js: "1. in"', [], '<script>1. in x;1.5.toFixed( 2 );1 .a</script>', '<script>1. in x;1.5.toFixed(2);1 .a</script>'],
+  ['js: a new line may start with a number like .5', [], '<script>b\n.5\n.c\n  .d()</script>', '<script>b\n.5 .c.d()</script>'],
+  ['js: no-break space is whitespace', [], '<script>return\u00a0/a  b/ . test( x )</script>', '<script>return\u00a0/a  b/.test(x)</script>'],
+  ['js: U+2028 is whitespace', [], '<script>\u2028/re  [/]"/g</script>', '<script>\u2028/re  [/]"/g</script>'],
+  ['js: letters outside ASCII are not', [], '<script>caf\u00e9 / 2 ; \u3053 = 1 ; \u2160 / 2</script>', '<script>caf\u00e9/2;\u3053=1;\u2160/2</script>'],
+  ['doctype behind <html> stays behind it', ['--whitespace', 'off'], '<html> <!DOCTYPE html><body>x', '<html> <!DOCTYPE html>x'],
+  ['css: combinators need no space', [], '<style>a > b ~ c + d , e>  f{g:h}@media (width > 5px){a [b ~ =c]{d:-- >e}}</style>', '<style>a>b~c + d,e>f{g:h}@media (width>5px){a [b~ =c]{d:-- >e}}</style>'],
+  ['</p> stays where the <p> is closed already', [], '<p><i>a<ul></ul></p><h3>x</h3><p><b>c<div></div></b></p><h3>y</h3>', '<p><i>a<ul></ul></p><h3>x</h3><p><b>c<div></div></b></p><h3>y'],
+  ['</p> goes where the <p> is still open', [], '<div><p><button><div>a</div></button></p><p><b>c</b></p></div>', '<div><p><button><div>a</button><p><b>c</b>'],
 ];

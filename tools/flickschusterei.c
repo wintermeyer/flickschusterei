@@ -1,4 +1,5 @@
 /* flick command line tool: minify a file or stdin, mainly for tests and benchmarks. */
+#define _POSIX_C_SOURCE 200809L
 #include "../src/flick.h"
 #include "../src/flick_dsp.h"
 
@@ -11,7 +12,7 @@ static void
 usage(void)
 {
     fputs(
-        "usage: flick [options] [file]\n"
+        "usage: flickschusterei [options] [file]\n"
         "  --whitespace off|collapse|aggressive\n"
         "  --comments keep|safe|all\n"
         "  --keep-comment PREFIX     always keep comments starting with PREFIX\n"
@@ -23,8 +24,8 @@ usage(void)
         "  --none                    start from everything disabled\n"
         "  --max-tag BYTES\n"
         "  --chunk BYTES             feed the input in pieces of this size\n"
-        "  --bench N                 run N times, print MB/s to stderr\n"
-        "  --cpu c|sse2|ssse3|avx2|neon|auto   kernels to use (default auto)\n"
+        "  --bench N file...         time N rounds over the files, print the fastest pass of each\n"
+        "  --cpu c|ssse3|avx2|neon|auto   kernels to use (default auto)\n"
         "  --cpus                    list what this CPU offers\n",
         stderr);
     exit(2);
@@ -55,16 +56,105 @@ flag(const char *n)
     exit(2);
 }
 
+static uint8_t *
+slurp(const char *file, size_t *plen)
+{
+    size_t   len = 0, cap = 1 << 16, n;
+    uint8_t *in = malloc(cap);
+    FILE    *f = (file && strcmp(file, "-")) ? fopen(file, "rb") : stdin;
+
+    if (!f) { perror(file); exit(1); }
+    while ((n = fread(in + len, 1, cap - len, f)) > 0) {
+        len += n;
+        if (len == cap) in = realloc(in, cap *= 2);
+    }
+    if (f != stdin) fclose(f);
+    *plen = len;
+    return in;
+}
+
+/* one document in exactly sized buffers, which lets ASan check flick_bound() */
+static int
+minify(const flick_cfg *cfg, const uint8_t *in, size_t len, size_t chunk)
+{
+    flick *s = flick_create(cfg);
+    size_t off = 0;
+    int    last = 0;
+
+    while (!last) {
+        size_t   m = len - off < chunk ? len - off : chunk, b, w;
+        uint8_t *x;
+
+        last = m == 0;
+        b = flick_bound(s, m);
+        x = malloc(b);
+        w = last ? flick_finish(s, x) : flick_feed(s, in + off, m, x);
+        if (w > b) { fprintf(stderr, "flickschusterei: bound violated\n"); return 3; }
+        fwrite(x, 1, w, stdout);
+        free(x);
+        off += m;
+    }
+    flick_destroy(s);
+    return 0;
+}
+
+static double
+now(void)
+{
+    struct timespec ts;
+
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double) ts.tv_sec + (double) ts.tv_nsec * 1e-9;
+}
+
+/*
+ * The files take turns. Running one page many times in a row would let the
+ * branch predictor learn it by heart, which no server gets to do.
+ */
+static int
+bench(const flick_cfg *cfg, char **files, int nfiles, size_t chunk, int rounds)
+{
+    typedef struct { uint8_t *in; size_t len, out; double best; } doc;
+    doc     *d = calloc((size_t) nfiles, sizeof(*d));
+    uint8_t *out;
+    size_t   max = 0;
+    int      i, r;
+
+    for (i = 0; i < nfiles; i++) {
+        d[i].in = slurp(files[i], &d[i].len);
+        if (d[i].len > max) max = d[i].len;
+    }
+    out = malloc(max + cfg->max_tag + 4096);
+    for (r = 0; r < rounds; r++) {
+        for (i = 0; i < nfiles; i++) {
+            double t = now();
+            flick *s = flick_create(cfg);
+            size_t off, o = 0, step = chunk ? chunk : d[i].len;
+
+            for (off = 0; off < d[i].len; off += step)
+                o += flick_feed(s, d[i].in + off, d[i].len - off < step ? d[i].len - off : step, out + o);
+            o += flick_finish(s, out + o);
+            flick_destroy(s);
+            t = now() - t;
+            if (!r || t < d[i].best) d[i].best = t;
+            d[i].out = o;
+        }
+    }
+    for (i = 0; i < nfiles; i++)
+        printf("%s: %zu -> %zu bytes, %.2f us\n", files[i], d[i].len, d[i].out, d[i].best * 1e6);
+    return 0;
+}
+
 int
 main(int argc, char **argv)
 {
     flick_cfg     cfg;
-    const char *file = NULL;
-    size_t      chunk = 0, len = 0, cap = 1 << 16, outlen = 0, n;
-    int         bench = 0, i, r;
-    uint8_t    *in, *out;
-    FILE       *f;
+    char      **files;
+    size_t      chunk = 0, len;
+    int         rounds = 0, nfiles = 0, i;
+    uint8_t    *in;
 
+    files = calloc((size_t) argc, sizeof(*files));
     flick_cfg_default(&cfg);
     for (i = 1; i < argc; i++) {
         const char *a = argv[i];
@@ -88,12 +178,11 @@ main(int argc, char **argv)
         else if (!strcmp(a, "--disable") && v) { cfg.flags &= ~flag(v); i++; }
         else if (!strcmp(a, "--max-tag") && v) { cfg.max_tag = (uint32_t) atol(v); i++; }
         else if (!strcmp(a, "--chunk") && v) { chunk = (size_t) atol(v); i++; }
-        else if (!strcmp(a, "--bench") && v) { bench = atoi(v); i++; }
+        else if (!strcmp(a, "--bench") && v) { rounds = atoi(v); i++; }
         else if (!strcmp(a, "--cpu") && v) {
             unsigned want = !strcmp(v, "c") ? 0
-                            : !strcmp(v, "sse2") ? FLICK_CPU_SSE2
-                            : !strcmp(v, "ssse3") ? (FLICK_CPU_SSE2 | FLICK_CPU_SSSE3)
-                            : !strcmp(v, "avx2") ? (FLICK_CPU_SSE2 | FLICK_CPU_SSSE3 | FLICK_CPU_AVX2)
+                            : !strcmp(v, "ssse3") ? FLICK_CPU_SSSE3
+                            : !strcmp(v, "avx2") ? (FLICK_CPU_SSSE3 | FLICK_CPU_AVX2)
                             : !strcmp(v, "neon") ? FLICK_CPU_NEON : ~0u;
 
             if (strcmp(v, "auto") && flick_set_cpu(want) != want) {
@@ -105,82 +194,15 @@ main(int argc, char **argv)
         else if (!strcmp(a, "--cpus")) {
             unsigned c = flick_cpu();
 
-            printf("c%s%s%s%s\n", c & FLICK_CPU_SSE2 ? " sse2" : "", c & FLICK_CPU_SSSE3 ? " ssse3" : "",
-                   c & FLICK_CPU_AVX2 ? " avx2" : "", c & FLICK_CPU_NEON ? " neon" : "");
+            printf("c%s%s%s\n", c & FLICK_CPU_SSSE3 ? " ssse3" : "", c & FLICK_CPU_AVX2 ? " avx2" : "", c & FLICK_CPU_NEON ? " neon" : "");
             return 0;
         }
         else if (a[0] == '-' && a[1]) usage();
-        else file = a;
+        else files[nfiles++] = argv[i];
     }
 
-    f = (file && strcmp(file, "-")) ? fopen(file, "rb") : stdin;
-    if (!f) { perror(file); return 1; }
-    in = malloc(cap);
-    while ((n = fread(in + len, 1, cap - len, f)) > 0) {
-        len += n;
-        if (len == cap) in = realloc(in, cap *= 2);
-    }
-    if (!chunk) chunk = len ? len : 1;
-    out = malloc(len + 4096);
-
-    for (r = 0; r < (bench ? bench : 1); r++) {
-        flick     *s = flick_create(&cfg);
-        size_t   off, o = 0;
-        uint8_t *tmp = bench ? NULL : malloc(chunk + cfg.max_tag + 4096);
-
-        for (off = 0; off < len; off += chunk) {
-            size_t m = len - off < chunk ? len - off : chunk;
-
-            if (bench) {
-                o += flick_feed(s, in + off, m, out + o);
-            } else {
-                /* a separate, exactly sized buffer lets ASan check flick_bound() */
-                size_t   b = flick_bound(s, m);
-                uint8_t *x = malloc(b ? b : 1);
-                size_t   w = flick_feed(s, in + off, m, x);
-
-                if (w > b) { fprintf(stderr, "flickschusterei: bound violated\n"); return 3; }
-                memcpy(out + o, x, w);
-                o += w;
-                free(x);
-            }
-        }
-        {
-            size_t   b = flick_bound(s, 0);
-            uint8_t *x = malloc(b);
-            size_t   w = flick_finish(s, x);
-
-            if (w > b) { fprintf(stderr, "flickschusterei: bound violated\n"); return 3; }
-            memcpy(out + o, x, w);
-            o += w;
-            free(x);
-        }
-        outlen = o;
-        free(tmp);
-        flick_destroy(s);
-    }
-
-    if (bench) {
-        clock_t  t0 = clock();
-        double   sec;
-
-        for (r = 0; r < bench; r++) {
-            flick   *s = flick_create(&cfg);
-            size_t off, o = 0;
-
-            for (off = 0; off < len; off += chunk) {
-                size_t m = len - off < chunk ? len - off : chunk;
-
-                o += flick_feed(s, in + off, m, out + o);
-            }
-            o += flick_finish(s, out + o);
-            flick_destroy(s);
-        }
-        sec = (double) (clock() - t0) / CLOCKS_PER_SEC;
-        fprintf(stderr, "%zu -> %zu bytes, %.0f MB/s\n", len, outlen,
-                (double) len * bench / sec / 1e6);
-    } else {
-        fwrite(out, 1, outlen, stdout);
-    }
-    return 0;
+    if (rounds > 0 && nfiles) return bench(&cfg, files, nfiles, chunk, rounds);
+    if (rounds > 0 || nfiles > 1) usage();
+    in = slurp(files[0], &len);
+    return minify(&cfg, in, len, chunk ? chunk : len + 1);
 }

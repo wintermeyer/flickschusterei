@@ -61,6 +61,25 @@ Code: `decode_refs()` for attributes, `text_refs()` for text. A reference cut
 in two by a chunk boundary waits for its second half (`text_ref_tail()`), so
 the output never depends on how the response was chunked.
 
+### CSS and JavaScript
+
+A comment ends the token before it, so removing one must not join its
+neighbours: `and/**/(` would become a function, `5/**/%` a percentage. Where
+the two sides could join, `/**/` stays. The table `CSSB` in `flick.c` says
+which bytes cannot. Whitespace goes around `>` and `~` too, but not before
+`=` (`~=`) or after `-` (`-->`), and it stays around `+`, which `calc()` needs.
+
+A line break in JavaScript stays where it may end a statement, and after a
+number that ends in a dot (`1.`). A `.5` keeps its distance from the word before
+it. U+00A0, U+FEFF, U+2028 and the other Unicode spaces count as whitespace
+when the lexer decides whether a slash starts a regular expression.
+
+### `</p>` without a `<p>`
+
+`</p>` with no open `<p>` creates an empty element. In `<p><i>a<ul></ul></p>`
+the `<ul>` has closed the paragraph already, with the `<i>` still open inside
+it, so that `</p>` is written. Code: `close_p()`.
+
 ## Lenient steps
 
 ### Attribute values without quotes
@@ -153,13 +172,21 @@ to write.
 The byte counts are regex estimates over the minified test corpus (30 pages,
 9,923,494 bytes before), from before the ideas were dropped.
 
+## Known limits
+
+- Text directly inside `<table>` is moved in front of the table, whitespace
+  next to it is not, unless both form one run of characters. Removing a
+  comment between them can add a space to the moved text.
+- A regular expression literal at the start of a line, after `let x` without a
+  semicolon, is read as a division. Runs of spaces inside it shrink.
+
 ## How it is tested
 
-- `make test`: 130 hand-written cases, and 30 real pages in four
+- `make test`: 146 hand-written cases, and 30 real pages in four
   configurations. Input and output are parsed with parse5 and the trees
   compared. A second pass over the output must change nothing.
-- `node test/soup.mjs`: random strings of tags, text, comments and references,
-  compared as DOM. Rules 3 and 7 came out of the page tests: the first
+- `make soup`: random strings of tags, text, comments and references,
+  compared as DOM, and of CSS and JavaScript tokens, compared as tokens and AST. Rules 3 and 7 came out of the page tests: the first
   version dropped `</div>` inside a dropped `</footer>` and broke two pages.
 - `make fuzz`: mutated pages; output must not depend on chunking, never grow,
   never exceed `flick_bound()`, and be the same from C and assembler kernels.

@@ -37,6 +37,14 @@ checkasm: build/checkasm
 fuzz: build/fuzz
 	ASAN_OPTIONS=detect_leaks=0 build/fuzz 300000 $${SEED:-1} test/corpus/*.html
 
+# random token strings, compared as DOM, JavaScript AST and CSS tokens
+soup: build/flickschusterei
+	cd test && npm install --silent && { \
+	  node soup.mjs 1000 $${SEED:-1} & a=$$!; \
+	  node soup.mjs 1000 $${SEED:-1}77 & b=$$!; \
+	  node lexsoup.mjs 60000 $${SEED:-1} & c=$$!; \
+	  wait $$a && wait $$b && wait $$c; }
+
 # size and speed next to minify-html and html-minifier-terser
 bench: build/flickschusterei
 	cd bench && npm install --silent && node compare.mjs
@@ -44,4 +52,4 @@ bench: build/flickschusterei
 clean:
 	rm -rf build
 
-.PHONY: all test checkasm fuzz bench clean
+.PHONY: all test checkasm fuzz soup bench clean

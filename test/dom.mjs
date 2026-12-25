@@ -41,8 +41,12 @@ export function cssCanon(src) {
     csstree.tokenize(src, (type, start, end) => {
       const name = csstree.tokenNames[type];
       if (name === 'whitespace-token' || name === 'comment-token') return;
-      const t = src.slice(start, end);
-      if (t === '}' && out[out.length - 1] === ';') out.pop();
+      let t = src.slice(start, end);
+      // whitespace around the address in url( x ) is not part of it
+      if (name === 'url-token' || name === 'bad-url-token') t = t.replace(/^(url\()[ \t\n\f\r]+|[ \t\n\f\r]+(\))$/gi, '$1$2');
+      // the space that ends a hex escape says nothing where the token ends anyway
+      t = t.replace(/(\\[0-9a-f]{1,6})[ \t\n\f\r]$/i, '$1');
+      if ((t === '}' || t === ';') && out[out.length - 1] === ';') out.pop();
       out.push(t);
     });
   } catch {

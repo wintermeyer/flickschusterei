@@ -100,6 +100,9 @@ Also `FlickschustereiTypes`, `FlickschustereiKeepComment` and
 - `flickschusterei_comments all` breaks pages hydrated by React, Vue or Svelte.
 - A response that already carries a `Content-Encoding` is skipped. Behind a
   compressing upstream, send it `proxy_set_header Accept-Encoding ""`
+- JavaScript is read by a lexer, not a parser. A line that starts
+  with a regular expression literal, after a line like `let x` without a
+  semicolon, is taken for a division, and runs of spaces in the literal shrink.
 - `Content-Length` goes, and a strong `ETag` becomes weak.
 - `<!--flickschusterei:off-->` and `<!--flickschusterei:on-->` switch it off
   for a region.
@@ -107,56 +110,61 @@ Also `FlickschustereiTypes`, `FlickschustereiKeepComment` and
 
 ## Assembler
 
-Four inner loops exist twice, the way FFmpeg does it: a C reference that is
+Three inner loops exist twice, the way FFmpeg does it: a C reference that is
 always built, and hand-written assembler that replaces it at run time when the
-CPU has the instructions. NEON on aarch64; SSE2, SSSE3 and AVX2 on x86-64.
+CPU has the instructions. NEON on aarch64; SSSE3 and AVX2 on x86-64.
 `-DFLICK_NO_ASM` builds C only, and so does every other architecture.
 
-| Kernel | Job | Assembler |
-|---|---|---|
-| `text_span` | how much text passes through unchanged | NEON, SSE2, AVX2 |
-| `ws_span` | length of a whitespace run | NEON, SSE2, AVX2 |
-| `find_set` | first byte out of a set | NEON, SSSE3, AVX2 |
-| `class_or` | what an attribute value contains, in one pass | NEON, SSSE3, AVX2 |
+| Kernel | Job |
+|---|---|
+| `text_copy` | copies text up to the first byte that whitespace collapsing or a reference changes |
+| `copy_until` | copies up to the first byte out of a set: strings, JSON, CSS |
+| `attr_span` | finds the closing quote and notes what the value contains, in one pass |
+
+The copying kernels store each block while they scan it, and sets whose members
+differ in their low nibble need one table lookup instead of two. Both ideas
+come from the browsers: Firefox's `htmlaccel.h` and WebKit's
+`HTMLDocumentParserFastPath.cpp`.
 
 `make checkasm` compares each assembler version with its C reference at every
-length up to 300 bytes, with the input ending right before an unreadable page.
-The test suite and the fuzzer also demand the same output bytes from both.
-`test/x86.sh` runs all of it for x86-64 under qemu-user.
+length up to 300 bytes, with input and output ending right before an unreadable
+page. The test suite and the fuzzer also demand the same output bytes from
+both. `test/x86.sh` runs all of it for x86-64 under qemu-user.
 
 Time per call on an Apple M4 (`build/checkasm-bench --bench`):
 
 | Kernel | 32 bytes, C | 32 bytes, NEON | 1,024 bytes, C | 1,024 bytes, NEON |
 |---|---:|---:|---:|---:|
-| `text_span` | 12.8 ns | 3.2 ns (4.0x) | 359.1 ns | 81.9 ns (4.4x) |
-| `ws_span` | 11.0 ns | 2.5 ns (4.4x) | 318.0 ns | 39.5 ns (8.1x) |
-| `find_set` | 10.2 ns | 2.0 ns (5.2x) | 281.6 ns | 31.7 ns (8.9x) |
-| `class_or` | 5.4 ns | 1.7 ns (3.1x) | 172.5 ns | 36.4 ns (4.7x) |
+| `text_copy` | 13.5 ns | 3.0 ns (4.5x) | 358.8 ns | 43.3 ns (8.3x) |
+| `copy_until` | 10.3 ns | 2.5 ns (4.1x) | 267.6 ns | 27.9 ns (9.6x) |
+| `attr_span` | 10.2 ns | 3.2 ns (3.2x) | 267.8 ns | 36.1 ns (7.4x) |
 
-Below 16 bytes the assembler has nothing to do and the C code runs behind one
-more call, which costs 1 to 2 ns.
+Real pages gain less, because their pieces are short: half of all attribute
+values in the corpus are 13 bytes or less, half of all text runs 4 or less.
+A kernel for whitespace runs was dropped, it made no measurable difference.
 
 Whole pages, same binary, `--cpu c` against NEON (`node bench/kernels.mjs`,
-one core, 16 KiB chunks, best of five):
+one core, 16 KiB chunks). The pages take turns, so that the branch predictor
+cannot learn one by heart, and the fastest pass of each counts:
 
 | Page | Bytes | Saved | C | NEON | Gain |
 |---|---:|---:|---:|---:|---:|
-| spiegel.de | 1,854,849 | 3.0 % | 2.44 ms | 2.10 ms | 17 % |
-| tagesschau.de | 1,627,237 | 27.2 % | 1.46 ms | 1.01 ms | 45 % |
-| heise.de | 912,729 | 2.8 % | 0.90 ms | 0.74 ms | 21 % |
-| bbc.com/news | 386,723 | 3.3 % | 0.46 ms | 0.42 ms | 11 % |
-| Wikipedia article (en) | 372,595 | 6.1 % | 0.50 ms | 0.46 ms | 10 % |
-| GitHub repository page | 369,748 | 5.5 % | 0.40 ms | 0.35 ms | 11 % |
-| Apache manual page | 315,224 | 12.6 % | 0.56 ms | 0.51 ms | 11 % |
-| Python manual page | 257,722 | 7.0 % | 0.55 ms | 0.54 ms | 3 % |
-| apple.com | 253,564 | 6.8 % | 0.23 ms | 0.20 ms | 12 % |
-| MDN article | 214,573 | 21.3 % | 0.36 ms | 0.34 ms | 5 % |
-| wordpress.org | 185,833 | 5.1 % | 0.35 ms | 0.33 ms | 5 % |
-| PHP manual page | 122,079 | 22.9 % | 0.19 ms | 0.18 ms | 4 % |
-| Hacker News | 32,241 | 14.2 % | 0.07 ms | 0.07 ms | 1 % |
-| all 30 pages | 9,923,494 | 9.3 % | 12.42 ms | 10.79 ms | 15 % |
+| spiegel.de | 1,854,849 | 3.0 % | 1.98 ms | 1.56 ms | 26 % |
+| tagesschau.de | 1,627,237 | 27.2 % | 1.15 ms | 0.66 ms | 75 % |
+| heise.de | 912,729 | 2.8 % | 0.78 ms | 0.55 ms | 41 % |
+| bbc.com/news | 386,723 | 3.3 % | 0.33 ms | 0.25 ms | 32 % |
+| Wikipedia article (en) | 372,595 | 6.1 % | 0.40 ms | 0.33 ms | 23 % |
+| GitHub repository page | 369,748 | 5.5 % | 0.35 ms | 0.28 ms | 26 % |
+| Apache manual page | 315,224 | 12.6 % | 0.50 ms | 0.35 ms | 41 % |
+| Python manual page | 257,722 | 7.0 % | 0.41 ms | 0.35 ms | 17 % |
+| apple.com | 253,564 | 6.8 % | 0.22 ms | 0.17 ms | 29 % |
+| MDN article | 214,573 | 21.3 % | 0.24 ms | 0.20 ms | 20 % |
+| wordpress.org | 185,833 | 5.2 % | 0.18 ms | 0.14 ms | 31 % |
+| PHP manual page | 122,079 | 22.9 % | 0.17 ms | 0.15 ms | 15 % |
+| Hacker News | 32,241 | 14.2 % | 0.05 ms | 0.04 ms | 11 % |
+| all 30 pages | 9,923,494 | 9.3 % | 10.13 ms | 7.62 ms | 33 % |
 
-That is 799 MB/s in C and 919 MB/s with NEON. Pages with long attribute values
+That is 979 MB/s in C and 1,303 MB/s with NEON. Pages with long attribute values
 and long runs of text gain most; a page of short tags spends its time in the
 tag parser, which is C. The x86-64 code is checked for correctness only: there
 are no x86 timings yet.
@@ -169,8 +177,8 @@ reproduce.
 | | raw | gzip -6 | brotli -5 |
 |---|---:|---:|---:|
 | original | 9,923,494 | 1,671,799 | 1,361,233 |
-| Flickschusterei, defaults | 9,002,208 | 1,611,653 | 1,325,399 |
-| Flickschusterei, `comments all` | 8,966,821 | 1,608,726 | 1,322,721 |
+| Flickschusterei, defaults | 9,002,080 | 1,611,634 | 1,324,952 |
+| Flickschusterei, `comments all` | 8,966,693 | 1,608,707 | 1,322,286 |
 | minify-html 0.18.1, HTML only | 9,008,577 | 1,614,997 | 1,328,271 |
 | minify-html 0.18.1, with CSS and JS | 8,976,305 | 1,610,979 | 1,325,489 |
 | html-minifier-terser 7.2, HTML only | 9,345,449 | 1,626,174 | 1,332,061 |
@@ -178,8 +186,8 @@ reproduce.
 
 Most of these pages arrive minified already, so the totals understate what a
 hand-written template gains. minify-html removes every comment, so `comments
-all` is the like-for-like row. In the same run minify-html took 69 ms for the
-corpus and html-minifier-terser 1,132 ms; both need the whole document in
+all` is the like-for-like row. In the same run minify-html took 66 ms for the
+corpus and html-minifier-terser 1,106 ms (HTML only); both need the whole document in
 memory.
 
 ### What `entities` and `lenient` add
@@ -191,13 +199,13 @@ chunks):
 
 | | raw | gzip -6 | brotli -5 | time | throughput |
 |---|---:|---:|---:|---:|---:|
-| defaults | 9,002,208 | 1,611,653 | 1,325,399 | 10.46 ms | 948 MB/s |
-| without `lenient` | 9,040,624 | 1,614,566 | 1,326,750 | 10.42 ms | 952 MB/s |
-| without `entities` | 9,019,236 | 1,612,664 | 1,326,103 | 10.35 ms | 959 MB/s |
-| without both | 9,057,590 | 1,615,568 | 1,327,589 | 10.14 ms | 978 MB/s |
+| defaults | 9,002,080 | 1,611,634 | 1,324,952 | 7.43 ms | 1,336 MB/s |
+| without `lenient` | 9,040,496 | 1,614,550 | 1,326,761 | 7.11 ms | 1,396 MB/s |
+| without `entities` | 9,019,108 | 1,612,645 | 1,325,706 | 7.33 ms | 1,354 MB/s |
+| without both | 9,057,462 | 1,615,553 | 1,327,573 | 6.99 ms | 1,420 MB/s |
 
-Together they take 55,382 bytes off the raw size (0.6 %), 3,915 after gzip
-and 2,190 after brotli, for 3 % more time. Dropped end tags compress well
+Together they take 55,382 bytes off the raw size (0.6 %), 3,919 after gzip
+and 2,621 after brotli, for 6 % more time. Dropped end tags compress well
 anyway, which is why the compressed gain is small. Timings vary by a few
 percent between runs; the table above and the page table come from different
 runs.
@@ -208,12 +216,15 @@ runs.
 test/fetch-corpus.sh   # once
 make test              # needs Node.js
 make fuzz
+make soup
 test/x86.sh            # needs Docker
+test/servers.sh        # needs Docker
 ```
 
 `make test` parses input and output with parse5 and compares the DOM, the
-JavaScript ASTs (acorn) and the CSS tokens (css-tree), for 130 hand-written
+JavaScript ASTs (acorn) and the CSS tokens (css-tree), for 146 hand-written
 cases and the corpus in four configurations. Under AddressSanitizer each input
 is also cut into small chunks and must give the same bytes as in one piece.
-`make fuzz` mutates corpus pages and checks the same. `node test/soup.mjs`
-throws random strings of tags, text and comments at it and compares the DOM.
+`make fuzz` mutates corpus pages and checks the same. `make soup` throws random
+strings of tags, CSS and JavaScript tokens at it. `test/servers.sh` builds both
+modules and compares what nginx and Apache deliver with the command line tool.

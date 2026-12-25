@@ -11,51 +11,47 @@ is_ws(uint8_t c)
     return c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r';
 }
 
+static int
+is_stop(uint8_t c)
+{
+    return is_ws(c) || c == '<' || c == '&';
+}
+
 size_t
-flick_text_span_c(const uint8_t *p, size_t n)
+flick_text_copy_c(uint8_t *dst, const uint8_t *src, size_t n)
 {
     size_t i;
 
     for (i = 0; i < n; i++) {
-        uint8_t c = p[i];
+        uint8_t c = src[i];
 
-        if (c > '<') continue;
-        if (c == '<') break;
-        if (c == ' ') {
-            if (i + 1 == n || is_ws(p[i + 1]) || p[i + 1] == '<') break;
-        } else if (is_ws(c)) {
+        if (c <= '<' && is_stop(c)
+            && (c != ' ' || i + 1 == n || is_stop(src[i + 1])))
             break;
-        }
+        dst[i] = c;
     }
     return i;
 }
 
 size_t
-flick_find_set_c(const uint8_t *p, size_t n, const flick_set *set)
+flick_copy_until_c(uint8_t *dst, const uint8_t *src, size_t n, const flick_set *set)
 {
     size_t i;
 
-    for (i = 0; i < n && !set->lut[p[i]]; i++) { }
+    for (i = 0; i < n && !set->lut[src[i]]; i++) dst[i] = src[i];
     return i;
 }
 
 size_t
-flick_ws_span_c(const uint8_t *p, size_t n)
-{
-    size_t i;
-
-    for (i = 0; i < n && is_ws(p[i]); i++) { }
-    return i;
-}
-
-unsigned
-flick_class_or_c(const uint8_t *p, size_t n, const flick_set *set)
+flick_attr_span_c(const uint8_t *p, size_t n, const flick_set *set,
+                  uint8_t quote, unsigned *cls)
 {
     unsigned r = 0;
     size_t   i;
 
-    for (i = 0; i < n; i++) r |= set->lut[p[i]];
-    return r;
+    for (i = 0; i < n && p[i] != quote; i++) r |= set->lut[p[i]];
+    *cls = r;
+    return i;
 }
 
 int
@@ -105,109 +101,83 @@ flick_set_init(flick_set *set, const char *members)
 #endif
 
 /*
- * The assembler routines work on whole blocks only. The searching ones return
- * the index of the first hit, or the number of bytes they looked at; the C
- * reference then finishes from there, which also makes the result exact by
- * construction. A routine that stops with a whole block still ahead has found
- * its hit, so the tail call is skipped.
+ * The assembler routines work on whole blocks only and return the index of
+ * the first hit, or the number of bytes they looked at. The C reference then
+ * finishes from there, which also makes the result exact by construction. A
+ * routine that stops with a whole block still ahead has found its hit, so the
+ * tail call is skipped.
+ *
+ * text_copy looks at each byte together with the one before it, so where it
+ * stops the space in front may turn out not to belong to the span: one step
+ * back, for a hit as well as at the end of the last block.
  */
-#define SEARCH1(name, isa, blk)                                            \
-    static size_t name##_##isa(const uint8_t *p, size_t n)                 \
+#define KERNELS(isa, blk, text_tail, until_tail, attr_tail)                \
+    HIDDEN size_t flick_text_copy_##isa(uint8_t *dst, const uint8_t *src,  \
+                                        size_t n);                         \
+    HIDDEN size_t flick_copy_until_##isa(uint8_t *dst, const uint8_t *src, \
+                                         size_t n, const uint8_t *nib);    \
+    HIDDEN size_t flick_attr_span_##isa(const uint8_t *p, size_t n,        \
+                                        const uint8_t *nib, unsigned quote, \
+                                        unsigned *cls);                    \
+                                                                           \
+    static size_t                                                          \
+    text_copy_##isa(uint8_t *dst, const uint8_t *src, size_t n)            \
     {                                                                      \
-        size_t r = flick_##name##_##isa(p, n);                               \
-        if (n - r >= (blk)) return r;                                      \
-        return r + flick_##name##_c(p + r, n - r);                           \
+        size_t r = 0;                                                      \
+                                                                           \
+        if (n >= (blk)) {                                                  \
+            r = flick_text_copy_##isa(dst, src, n);                        \
+            if (r && src[r - 1] == ' ') r--;                               \
+            if (n - r > (blk)) return r;                                   \
+        }                                                                  \
+        return r + text_tail(dst + r, src + r, n - r);                     \
+    }                                                                      \
+                                                                           \
+    static size_t                                                          \
+    copy_until_##isa(uint8_t *dst, const uint8_t *src, size_t n,           \
+                     const flick_set *set)                                 \
+    {                                                                      \
+        size_t r = 0;                                                      \
+                                                                           \
+        if (n >= (blk)) {                                                  \
+            r = flick_copy_until_##isa(dst, src, n, set->nib);             \
+            if (n - r >= (blk)) return r;                                  \
+        }                                                                  \
+        return r + until_tail(dst + r, src + r, n - r, set);               \
+    }                                                                      \
+                                                                           \
+    static size_t                                                          \
+    attr_span_##isa(const uint8_t *p, size_t n, const flick_set *set,      \
+                    uint8_t quote, unsigned *cls)                          \
+    {                                                                      \
+        size_t   r = 0;                                                    \
+        unsigned c = 0;                                                    \
+                                                                           \
+        if (n >= (blk)) {                                                  \
+            r = flick_attr_span_##isa(p, n, set->nib, quote, cls);         \
+            if (n - r >= (blk)) return r;                                  \
+            c = *cls;                                                      \
+        }                                                                  \
+        r += attr_tail(p + r, n - r, set, quote, cls);                     \
+        *cls |= c;                                                         \
+        return r;                                                          \
     }
 
-#define CLASS_OR(isa, blk)                                                 \
-    static unsigned class_or_##isa(const uint8_t *p, size_t n,             \
-                                   const flick_set *set)                     \
-    {                                                                      \
-        if (n >= (blk)) return flick_class_or_##isa(p, n, set->nib);         \
-        return flick_class_or_c(p, n, set);                                  \
-    }
+#define USE(isa)                                                           \
+    do {                                                                   \
+        flick_dsp.text_copy = text_copy_##isa;                             \
+        flick_dsp.copy_until = copy_until_##isa;                           \
+        flick_dsp.attr_span = attr_span_##isa;                             \
+    } while (0)
 
 #ifdef FLICK_ARCH_AARCH64
-
-HIDDEN size_t flick_text_span_neon(const uint8_t *p, size_t n);
-HIDDEN size_t flick_ws_span_neon(const uint8_t *p, size_t n);
-HIDDEN size_t flick_find_set_neon(const uint8_t *p, size_t n, const uint8_t *nib);
-HIDDEN unsigned flick_class_or_neon(const uint8_t *p, size_t n, const uint8_t *nib);
-
-SEARCH1(text_span, neon, 17)
-SEARCH1(ws_span, neon, 16)
-CLASS_OR(neon, 16)
-
-static size_t
-find_set_neon(const uint8_t *p, size_t n, const flick_set *set)
-{
-    size_t r = flick_find_set_neon(p, n, set->nib);
-
-    if (n - r >= 16) return r;
-    return r + flick_find_set_c(p + r, n - r, set);
-}
-
+KERNELS(neon, 16, flick_text_copy_c, flick_copy_until_c, flick_attr_span_c)
 #endif
 
 #ifdef FLICK_ARCH_X86_64
-
-HIDDEN size_t flick_text_span_sse2(const uint8_t *p, size_t n);
-HIDDEN size_t flick_text_span_avx2(const uint8_t *p, size_t n);
-HIDDEN size_t flick_ws_span_sse2(const uint8_t *p, size_t n);
-HIDDEN size_t flick_ws_span_avx2(const uint8_t *p, size_t n);
-HIDDEN size_t flick_find_set_ssse3(const uint8_t *p, size_t n, const uint8_t *nib);
-HIDDEN size_t flick_find_set_avx2(const uint8_t *p, size_t n, const uint8_t *nib);
-HIDDEN unsigned flick_class_or_ssse3(const uint8_t *p, size_t n, const uint8_t *nib);
-HIDDEN unsigned flick_class_or_avx2(const uint8_t *p, size_t n, const uint8_t *nib);
-
-SEARCH1(text_span, sse2, 17)
-SEARCH1(ws_span, sse2, 16)
-CLASS_OR(ssse3, 16)
-
-/* the wide versions leave less than two blocks to the narrow ones */
-static size_t
-text_span_avx2(const uint8_t *p, size_t n)
-{
-    size_t r = flick_text_span_avx2(p, n);
-
-    if (n - r >= 33) return r;
-    return r + text_span_sse2(p + r, n - r);
-}
-
-static size_t
-ws_span_avx2(const uint8_t *p, size_t n)
-{
-    size_t r = flick_ws_span_avx2(p, n);
-
-    if (n - r >= 32) return r;
-    return r + ws_span_sse2(p + r, n - r);
-}
-
-static size_t
-find_set_ssse3(const uint8_t *p, size_t n, const flick_set *set)
-{
-    size_t r = flick_find_set_ssse3(p, n, set->nib);
-
-    if (n - r >= 16) return r;
-    return r + flick_find_set_c(p + r, n - r, set);
-}
-
-static size_t
-find_set_avx2(const uint8_t *p, size_t n, const flick_set *set)
-{
-    size_t r = flick_find_set_avx2(p, n, set->nib);
-
-    if (n - r >= 32) return r;
-    return r + find_set_ssse3(p + r, n - r, set);
-}
-
-static unsigned
-class_or_avx2(const uint8_t *p, size_t n, const flick_set *set)
-{
-    if (n >= 32) return flick_class_or_avx2(p, n, set->nib);
-    return class_or_ssse3(p, n, set);
-}
-
+KERNELS(ssse3, 16, flick_text_copy_c, flick_copy_until_c, flick_attr_span_c)
+/* less than two blocks are left to the narrow version */
+KERNELS(avx2, 32, text_copy_ssse3, copy_until_ssse3, attr_span_ssse3)
 #endif
 
 unsigned
@@ -216,7 +186,7 @@ flick_cpu_detect(void)
 #if defined(FLICK_ARCH_AARCH64)
     return FLICK_CPU_NEON; /* part of the base architecture */
 #elif defined(FLICK_ARCH_X86_64)
-    unsigned f = FLICK_CPU_SSE2; /* part of the base architecture */
+    unsigned f = 0;
 
     __builtin_cpu_init();
     if (__builtin_cpu_supports("ssse3")) f |= FLICK_CPU_SSSE3;
@@ -227,39 +197,24 @@ flick_cpu_detect(void)
 #endif
 }
 
-flick_dsp_t flick_dsp = { flick_text_span_c, flick_find_set_c, flick_ws_span_c, flick_class_or_c };
+flick_dsp_t flick_dsp = {
+    flick_text_copy_c, flick_copy_until_c, flick_attr_span_c
+};
 
 void
 flick_dsp_init(unsigned cpu_flags)
 {
-    flick_dsp.text_span = flick_text_span_c;
-    flick_dsp.find_set = flick_find_set_c;
-    flick_dsp.ws_span = flick_ws_span_c;
-    flick_dsp.class_or = flick_class_or_c;
+    flick_dsp.text_copy = flick_text_copy_c;
+    flick_dsp.copy_until = flick_copy_until_c;
+    flick_dsp.attr_span = flick_attr_span_c;
     cpu_flags &= flick_cpu_detect();
+    (void) cpu_flags;
 
 #ifdef FLICK_ARCH_AARCH64
-    if (cpu_flags & FLICK_CPU_NEON) {
-        flick_dsp.text_span = text_span_neon;
-        flick_dsp.find_set = find_set_neon;
-        flick_dsp.ws_span = ws_span_neon;
-        flick_dsp.class_or = class_or_neon;
-    }
+    if (cpu_flags & FLICK_CPU_NEON) USE(neon);
 #endif
 #ifdef FLICK_ARCH_X86_64
-    if (cpu_flags & FLICK_CPU_SSE2) {
-        flick_dsp.text_span = text_span_sse2;
-        flick_dsp.ws_span = ws_span_sse2;
-    }
-    if (cpu_flags & FLICK_CPU_SSSE3) {
-        flick_dsp.find_set = find_set_ssse3;
-        flick_dsp.class_or = class_or_ssse3;
-    }
-    if (cpu_flags & FLICK_CPU_AVX2) {
-        flick_dsp.text_span = text_span_avx2;
-        flick_dsp.ws_span = ws_span_avx2;
-        flick_dsp.find_set = find_set_avx2;
-        flick_dsp.class_or = class_or_avx2;
-    }
+    if (cpu_flags & FLICK_CPU_SSSE3) USE(ssse3);
+    if (cpu_flags & FLICK_CPU_AVX2) USE(avx2);
 #endif
 }

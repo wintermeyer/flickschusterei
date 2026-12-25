@@ -1,12 +1,50 @@
 // Test runner: unit cases with exact expectations, then the corpus:
 // chunk-size invariance (under ASan), DOM equivalence, idempotence.
-import { execFileSync } from 'node:child_process';
-import { readdirSync, readFileSync, existsSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+// `node run.mjs [page]` splits the work over several processes; JOBS=1 does not.
+import { execFileSync, spawn } from 'node:child_process';
+import { readdirSync, readFileSync, existsSync, mkdtempSync, statSync, writeFileSync } from 'node:fs';
+import { availableParallelism, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { canon, firstDiff } from './dom.mjs';
 import { cases } from './cases.mjs';
 
+const dir = new URL('./corpus/', import.meta.url).pathname;
+const only = process.argv[2];
+const pages = existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.html') && (!only || f.includes(only))) : [];
+// biggest first, so that dealing them out in turn gives even shares
+pages.sort((a, b) => statSync(dir + b).size - statSync(dir + a).size);
+
+if (!process.env.SHARD) {
+  const jobs = Number(process.env.JOBS) || Math.max(1, Math.floor(availableParallelism() / 2));
+  const parts = await Promise.all(Array.from({ length: jobs }, (_, i) => new Promise((resolve) => {
+    const child = spawn(process.execPath, [new URL(import.meta.url).pathname, ...process.argv.slice(2)], {
+      env: { ...process.env, SHARD: `${i}/${jobs}` }, stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    let text = '';
+    child.stdout.on('data', (d) => { text += d; });
+    child.on('close', (code) => {
+      const lines = text.trimEnd().split('\n');
+      const last = lines.pop();
+      if (lines.length) console.log(lines.join('\n'));
+      // a part that died without its result line has not tested anything
+      if (code !== 0 || !last.startsWith('{')) {
+        if (!last.startsWith('{')) console.log(last);
+        console.log(`FAIL part ${i} ended with status ${code} and no result`);
+        resolve({ failed: 1, passed: 0, files: 0, tin: 0, tout: 0 });
+      } else resolve(JSON.parse(last));
+    });
+  })));
+  const sum = (k) => parts.reduce((n, p) => n + p[k], 0);
+  const tin = sum('tin'), tout = sum('tout'), failures = sum('failed');
+  const bad = failures || sum('passed') !== cases.length || sum('files') !== pages.length;
+  console.log(`cases: ${sum('passed')} of ${cases.length} passed`);
+  if (pages.length) console.log(`corpus: ${sum('files')} files, ${tin} -> ${tout} bytes (${(100 - 100 * tout / tin).toFixed(1)} % smaller)`);
+  console.log(bad ? `${failures} FAILURES` : 'all good');
+  process.exit(bad ? 1 : 0);
+}
+
+const [shard, shards] = process.env.SHARD.split('/').map(Number);
+const mine = (_, i) => i % shards === shard;
 const BIN = new URL('../build/flickschusterei', import.meta.url).pathname;
 const ASAN = new URL('../build/flickschusterei-asan', import.meta.url).pathname;
 // The input goes through a file: piping megabytes into a child's stdin from
@@ -23,7 +61,7 @@ const run = (bin, args, input) => {
 let failed = 0, passed = 0;
 const fail = (msg) => { failed++; console.log('FAIL ' + (msg.length > 1500 ? msg.slice(0, 1500) + ' …' : msg)); };
 
-for (const [name, args, input, expected] of cases) {
+for (const [name, args, input, expected] of cases.filter(mine)) {
   const src = Buffer.from(input, 'utf8');
   let ok = true;
   for (const chunk of [0, 1, 2, 3, 5, 13, -1]) {
@@ -37,11 +75,8 @@ for (const [name, args, input, expected] of cases) {
   }
   if (ok) passed++;
 }
-console.log(`cases: ${passed} passed, ${failed} failed`);
 
-const dir = new URL('./corpus/', import.meta.url).pathname;
-const only = process.argv[2];
-const files = existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.html') && (!only || f.includes(only))) : [];
+const files = pages.filter(mine);
 const variants = [
   ['default', [], 'aggressive'],
   ['collapse', ['--whitespace', 'collapse'], 'collapse'],
@@ -77,6 +112,4 @@ for (const f of files) {
     if (vname === 'default') { tin += src.length; tout += out.length; }
   }
 }
-if (files.length) console.log(`corpus: ${files.length} files, ${tin} -> ${tout} bytes (${(100 - 100 * tout / tin).toFixed(1)} % smaller)`);
-console.log(failed ? `${failed} FAILURES` : 'all good');
-process.exit(failed ? 1 : 0);
+console.log(JSON.stringify({ failed, passed, files: files.length, tin, tout }));
