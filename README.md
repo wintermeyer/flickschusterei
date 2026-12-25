@@ -6,41 +6,46 @@ wrapped as an nginx filter module, an Apache 2.4 output filter and a program. In
 the server it handles whatever produces the HTML: static files, PHP, Rails
 behind a proxy, SSI.
 
-The core never buffers a document. It holds one tag at most, and every
-transformation only removes bytes.
+Up to level `standard` the core holds one tag at most. Level `max` also collects
+each script, up to 1 MiB, to rename its variables. The output is
+never longer than the input.
 
 ## What it brings
 
 The home page of The New York Times, 1,571,327 bytes of HTML, through four
-minifiers. *Transfer* is what a visitor downloads: the page after gzip. The last
-column is the computing time for a million page views.
+minifiers. *Transfer* is what travels to the visitor: servers compress HTML,
+the browser unpacks it, and these numbers are the page after Brotli. *Saved* is
+how much smaller that download gets.
 
-| | Page | Transfer | Saved per visit | Time per page | A million views |
-|---|---:|---:|---:|---:|---:|
-| original | 1,571,327 | 232,591 | | | |
-| **Flickschusterei, `safe`** (default) | 1,570,496 | 232,099 | 492 bytes | 0.32 ms | 5 min |
-| **Flickschusterei, `standard`** | 1,537,941 | 227,625 | 4,966 bytes | 1.26 ms | 21 min |
-| **Flickschusterei, `max`** | 1,411,789 | 223,662 | 8,929 bytes | 1.47 ms | 25 min |
-| minify-html, HTML only | 1,547,757 | 230,557 | 2,034 bytes | 4.1 ms | 1 h 8 min |
-| minify-html, with CSS and JS | 1,410,019 | 225,101 | 7,490 bytes | 13.4 ms | 3 h 43 min |
-| tdewolff/minify, with CSS and JS | 1,401,591 | 222,015 | 10,576 bytes | 17.6 ms | 4 h 53 min |
-| html-minifier-terser, HTML only | 1,549,170 | 230,764 | 1,827 bytes | 75 ms | 20 h 45 min |
-| html-minifier-terser, with CSS and JS | 1,402,839 | 222,026 | 10,565 bytes | 687 ms | 7 days 23 h |
+| | Page | Transfer (Brotli) | Saved | Time per page |
+|---|---:|---:|---:|---:|
+| original | 1,571,327 | 167,389 | | |
+| **Flickschusterei, `safe`** (default) | 1,570,496 | 167,574 | -0.1 % | 0.32 ms |
+| **Flickschusterei, `standard`** | 1,537,941 | 163,814 | 2.1 % | 1.29 ms |
+| **Flickschusterei, `max`** | 1,399,683 | 159,342 | 4.8 % | 4.80 ms |
+| **Flickschusterei, `max`, all comments removed** | 1,398,422 | 159,147 | **4.9 %** | 4.85 ms |
+| minify-html, HTML only | 1,547,757 | 167,054 | 0.2 % | 4.1 ms |
+| minify-html, with CSS and JS | 1,410,019 | 162,646 | 2.8 % | 13.2 ms |
+| tdewolff/minify, with CSS and JS | 1,401,591 | 159,597 | 4.7 % | 17.0 ms |
+| html-minifier-terser, HTML only | 1,549,170 | 166,921 | 0.3 % | 73.4 ms |
+| html-minifier-terser, with CSS and JS | 1,402,839 | 159,209 | 4.9 % | 675 ms |
 
 What that means:
 
-- **Pages made for each visitor:** use Flickschusterei. `max` saves 3.8 % of the
-  transfer, 8.9 GB per million views of this page, and takes 1.47 ms. It starts
-  sending while the page still comes in; the others wait for the whole page.
-- **Files built once:** time hardly matters there, and tdewolff/minify gets the
-  page 1,647 bytes smaller. It renames variables and rewrites expressions, which
-  takes a full parser and the whole script. Flickschusterei does not.
-- **Your page may gain more.** The Times serves a page that is mostly script
-  and well built already. At `max` a PHP manual page shrinks by 22.9 %, the
-  nginx documentation by 29.2 % ([all pages](#assembler)).
+- **It is the smallest and the fastest,** by a hair against
+  html-minifier-terser, which needs 139 times as long. The other tools remove
+  every comment. `max` alone keeps those that React, Vue and Svelte need, and
+  ends up 133 bytes behind it.
+- **`safe` does nothing for this page.** It finds 831 spare bytes, and Brotli
+  happens to pack the shorter page 185 bytes worse. The command line tool can
+  rule that out ([Never larger](#never-larger)).
+- **Your page may gain more.** The Times serves mostly script, and well built
+  already. At `max` the download of a PHP manual page shrinks by 9.0 %, that of
+  tagesschau.de by 9.5 %.
 
-Snapshot of 2026-11-03 from the Internet Archive, Apple M4, one core, gzip -6;
-`make bench` and `node bench/compare.mjs nyt` reproduce it.
+Snapshot of 2026-11-03 from the Internet Archive, Apple M4, one core, Brotli
+quality 5, a usual setting for pages compressed on the fly;
+`node bench/compare.mjs nyt` reproduces it.
 
 ## Levels
 
@@ -50,10 +55,31 @@ You choose how far it goes. The default touches as little as possible.
 |---|---|---|
 | `safe` (default) | comments, repeated whitespace in text | tags, scripts and styles stay as they are, byte for byte |
 | `standard` | also quotes, optional tags, default attributes, comments and whitespace in CSS, JavaScript and JSON | valid HTML, the same document tree |
-| `max` | also whitespace next to block elements, end tags the parser closes anyway (`lenient`), quotes of object keys and `\u002F` in scripts (`js_rewrite`) | looks the same unless the layout uses the gap between blocks; read [Things to know](#things-to-know) first |
+| `max` | also whitespace next to block elements, end tags the parser closes anyway (`lenient`), shorter scripts (local variables renamed) and SVG paths | looks the same unless the layout uses the gap between blocks; read [Things to know](#things-to-know) first |
 
-Start with `safe`, go to `standard`, and try `max` on a test system. Every
-single feature can be switched on or off on top of a level.
+Start with `safe`, go to `standard`, and try `max` on a test system.
+
+### Switching things off
+
+Every feature has a switch that wins over the level. To leave JavaScript alone,
+byte for byte, but do everything else:
+
+```sh
+flickschusterei -l max --disable=js,attr-js index.html
+```
+```nginx
+flickschusterei_level max;
+flickschusterei_js off;        # <script>, whatever the other js_ switches say
+flickschusterei_attr_js off;   # onclick="" and the like
+```
+```apache
+FlickschustereiLevel max
+FlickschustereiFeatures -js -attr_js
+```
+
+To minify scripts but keep every name in them, switch off only `js_rename`. The
+same works for `css` and `attr_css`, `json`, the `svg_` features and all others
+in the [table](#nginx).
 
 ## Command line
 
@@ -62,7 +88,7 @@ make && sudo make install                   # program and manual page
 
 flickschusterei index.html > small.html     # one file, level safe
 flickschusterei -l max index.html > s.html  # go further
-curl -s https://example.com/ | flickschusterei | gzip > page.html.gz
+curl -s https://example.com/ | flickschusterei | brotli -c > page.html.br
 flickschusterei -rn public/                 # what would a whole site save?
 flickschusterei -riv public/                # do it, all .html and .htm files
 flickschusterei --in-place=.orig index.html # keep the original
@@ -72,6 +98,20 @@ It reads standard input when no file is given and passes a pipe on as it
 arrives. `-i` swaps each file in one step, keeps its mode, and does not touch
 files that would not change. Messages go to standard error; the exit status is 0,
 1 if a file failed, or 2 for wrong usage. `man flickschusterei` has the rest.
+
+### Never larger
+
+The output never has more bytes than the input. A compressor can still turn fewer
+bytes into more, by chance. On the 31 test pages that happened to `safe` only, on 7
+of them, by 578 bytes at most. If you name the compressor, both versions go
+through it, and the original comes out when the result would be larger:
+
+```sh
+flickschusterei -ri -l max --compressor='brotli -c' public/
+```
+
+The server modules cannot do that: they send the start of a page before they have
+seen its end.
 
 ## What it does
 
@@ -90,10 +130,15 @@ Depending on the level, it
   `<section><div><span>x</span></div></section>` becomes
   `<section><div><span>x</section>`.
 - minifies inline CSS, JavaScript and JSON with its own streaming lexers.
-  JavaScript loses comments and whitespace; nothing is renamed.
-- rewrites scripts a little (`js_rewrite`): `{"a":1}` becomes `{a:1}`, and
-  `\u002F` in a string becomes `/` where that is safe.
-- sorts attributes by name, which helps gzip and brotli.
+  Up to `standard` JavaScript loses comments and whitespace, no more.
+- shortens scripts at `max`: local variables get short names (`js_rename`),
+  `if(a){b()}` becomes `if(a)b()` and `true` becomes `!0` (`js_syntax`),
+  `{"a":1}` becomes `{a:1}` (`js_rewrite`), and strings get the quotes that need
+  fewer backslashes (`js_quotes`).
+- shortens SVG at `max`: path data (`svg_path`), `<path></path>` (`svg_close`)
+  and the `xmlns` that HTML ignores (`svg_xmlns`).
+- sorts attributes: `class` first, values that never repeat last. That helps
+  Brotli.
 
 `<pre>` and `<textarea>` keep their whitespace. SVG and MathML keep their case
 and `/>`.
@@ -128,6 +173,7 @@ http {
 | `flickschusterei_keep_comment PREFIX` | | keep comments starting with PREFIX |
 | `flickschusterei_bypass VALUE` | | skip when VALUE is non-empty and not `0` |
 | `flickschusterei_max_tag_size` | `256k` | longer tags pass through untouched |
+| `flickschusterei_max_script_size` | `1m` | longer scripts are not collected, so `js_rename` and `js_syntax` skip them |
 | `flickschusterei_<feature> on\|off` | from the level | |
 
 `safe` and `standard` collapse whitespace, `max` is `aggressive`; comments are
@@ -138,7 +184,7 @@ separately, and a single setting wins over the level.
 |---|---|
 | `control_comments` | `safe` |
 | `attr_quotes`, `attr_empty`, `attr_bool`, `attr_default`, `attr_class`, `attr_css`, `attr_js`, `attr_entities`, `entities`, `self_close`, `end_tags`, `start_tags`, `css`, `js`, `json`, `sort_attrs`, `lowercase` | `standard` |
-| `lenient`, `js_rewrite` | `max` |
+| `lenient`, `js_rewrite`, `js_quotes`, `js_rename`, `js_syntax`, `svg_path`, `svg_close`, `svg_xmlns` | `max` |
 | `sort_class`, `keep_newlines`, `keep_bang_comments` | never |
 
 `$flickschusterei_bytes_in`, `$flickschusterei_bytes_out` and
@@ -154,11 +200,11 @@ apache/build.sh /path/to/apxs
 LoadModule flickschusterei_module modules/mod_flickschusterei.so
 Flickschusterei On
 FlickschustereiLevel standard
-FlickschustereiFeatures -js +sort_class
+FlickschustereiFeatures -js_rename +sort_class
 ```
 
-Also `FlickschustereiWhitespace`, `FlickschustereiComments`, `FlickschustereiTypes`, `FlickschustereiKeepComment` and
-`FlickschustereiMaxTagSize`. The filter runs after `mod_include` and
+Also `FlickschustereiWhitespace`, `FlickschustereiComments`, `FlickschustereiTypes`, `FlickschustereiKeepComment`,
+`FlickschustereiMaxTagSize` and `FlickschustereiMaxScriptSize`. The filter runs after `mod_include` and
 `mod_substitute` and before `mod_deflate`. Setting the environment variable
 `no-flickschusterei` skips a request.
 
@@ -178,16 +224,23 @@ Also `FlickschustereiWhitespace`, `FlickschustereiComments`, `FlickschustereiTyp
 - `flickschusterei_comments all` breaks pages hydrated by React, Vue or Svelte.
 - A response that already carries a `Content-Encoding` is skipped. Behind a
   compressing upstream, send it `proxy_set_header Accept-Encoding ""`
-- `js_rewrite` (level `max`) keeps what a script does, not how it is spelled.
-  Turn it off if something reads the text of a script, such as a scraper that
+- The `js_` features (level `max`) keep what a script does, not how it is spelled.
+  Turn them off if something reads the text of a script, such as a scraper that
   cuts JSON out of `window.data = {…}`.
+- `js_rename` never touches globals, exports or a script with `eval` or `with`.
+  But `f.name` and `f.toString()` of a local function give other results, and
+  code that finds its arguments by their names breaks (AngularJS 1 without
+  `$inject`; names that start with `$` stay).
+- A script that `js_rename` or `js_syntax` works on is sent when its end tag has
+  arrived, not bit by bit.
 - From `standard` on, JavaScript is read by a lexer, not a parser. A line that starts
   with a regular expression literal, after a line like `let x` without a
   semicolon, is taken for a division, and runs of spaces in the literal shrink.
 - `Content-Length` goes, and a strong `ETag` becomes weak.
 - `<!--flickschusterei:off-->` and `<!--flickschusterei:on-->` switch it off
   for a region.
-- Tested with gzip and `mod_deflate`. ngx_brotli is untested.
+- Tested with gzip and `mod_deflate`. ngx_brotli is untested; the Brotli numbers
+  here come from compressing the output of the command line tool.
 
 ## Assembler
 
@@ -224,30 +277,31 @@ Real pages gain less, because their pieces are short: half of all attribute
 values in the corpus are 13 bytes or less, half of all text runs 4 or less.
 A kernel for whitespace runs was dropped, it made no measurable difference.
 
-Whole pages, same binary, `--cpu c` against NEON (`node bench/kernels.mjs`,
+Whole pages at level `max`, same binary, `--cpu c` against NEON (`node bench/kernels.mjs`,
 one core, 16 KiB chunks). The pages take turns, so that the branch predictor
 cannot learn one by heart, and the fastest pass of each counts:
 
 | Page | Bytes | Saved | C | NEON | Gain |
 |---|---:|---:|---:|---:|---:|
-| spiegel.de | 1,854,849 | 3.0 % | 2.13 ms | 1.60 ms | 33 % |
-| tagesschau.de | 1,627,237 | 27.1 % | 1.30 ms | 0.74 ms | 77 % |
-| nytimes.com | 1,571,327 | 10.2 % | 1.85 ms | 1.64 ms | 13 % |
-| heise.de | 912,729 | 2.8 % | 0.86 ms | 0.56 ms | 54 % |
-| bbc.com/news | 386,723 | 3.3 % | 0.37 ms | 0.28 ms | 32 % |
-| Wikipedia article (en) | 372,595 | 5.8 % | 0.44 ms | 0.34 ms | 29 % |
-| GitHub repository page | 369,748 | 5.5 % | 0.39 ms | 0.31 ms | 28 % |
-| Apache manual page | 315,224 | 12.6 % | 0.55 ms | 0.39 ms | 41 % |
-| Python manual page | 257,722 | 7.0 % | 0.45 ms | 0.37 ms | 23 % |
-| apple.com | 253,564 | 6.8 % | 0.24 ms | 0.18 ms | 32 % |
-| MDN article | 214,573 | 21.3 % | 0.25 ms | 0.20 ms | 23 % |
-| wordpress.org | 185,833 | 5.2 % | 0.20 ms | 0.14 ms | 46 % |
-| nginx documentation | 157,542 | 29.2 % | 0.23 ms | 0.18 ms | 31 % |
-| PHP manual page | 122,079 | 22.9 % | 0.18 ms | 0.15 ms | 27 % |
-| Hacker News | 32,241 | 14.2 % | 0.06 ms | 0.05 ms | 10 % |
-| all 31 pages | 11,494,821 | 9.4 % | 13.02 ms | 9.68 ms | 34 % |
+| spiegel.de | 1,854,849 | 3.4 % | 4.27 ms | 3.75 ms | 14 % |
+| tagesschau.de | 1,627,237 | 30.4 % | 1.79 ms | 1.20 ms | 49 % |
+| nytimes.com | 1,571,327 | 10.9 % | 5.21 ms | 5.03 ms | 4 % |
+| heise.de | 912,729 | 3.3 % | 1.28 ms | 0.99 ms | 30 % |
+| bbc.com/news | 386,723 | 3.5 % | 0.45 ms | 0.36 ms | 25 % |
+| Wikipedia article (en) | 372,595 | 5.9 % | 0.48 ms | 0.39 ms | 24 % |
+| GitHub repository page | 369,748 | 5.8 % | 0.58 ms | 0.49 ms | 18 % |
+| Apache manual page | 315,224 | 12.6 % | 0.57 ms | 0.41 ms | 40 % |
+| Python manual page | 257,722 | 7.1 % | 0.48 ms | 0.39 ms | 23 % |
+| apple.com | 253,564 | 7.4 % | 0.42 ms | 0.36 ms | 17 % |
+| MDN article | 214,573 | 21.5 % | 0.30 ms | 0.25 ms | 20 % |
+| wordpress.org | 185,833 | 5.8 % | 0.32 ms | 0.28 ms | 16 % |
+| nginx documentation | 157,542 | 29.2 % | 0.25 ms | 0.19 ms | 32 % |
+| PHP manual page | 122,079 | 23.4 % | 0.21 ms | 0.19 ms | 16 % |
+| Hacker News | 32,241 | 14.2 % | 0.06 ms | 0.05 ms | 11 % |
+| all 31 pages | 11,494,821 | 10.3 % | 21.58 ms | 18.35 ms | 18 % |
 
-That is 883 MB/s in C and 1,187 MB/s with NEON. Pages with long attribute values
+That is 533 MB/s in C and 627 MB/s with NEON. The parser behind `js_rename` and
+`js_syntax` is C and takes 28 % of the time. Pages with long attribute values
 and long runs of text gain most; a page of short tags spends its time in the
 tag parser, which is C. The x86-64 code is checked for correctness only: there
 are no x86 timings yet.
@@ -257,39 +311,53 @@ are no x86 timings yet.
 The same 31 pages (`test/fetch-corpus.sh`), in bytes. Run `make bench` to
 reproduce.
 
-| | raw | gzip -6 | brotli -5 | time |
+| | raw | Brotli | saved after Brotli | time |
 |---|---:|---:|---:|---:|
-| original | 11,494,821 | 1,904,390 | 1,528,622 |  |
-| Flickschusterei, `safe` | 11,224,959 | 1,878,307 | 1,510,396 | 5.66 ms |
-| Flickschusterei, `standard` | 10,640,425 | 1,846,038 | 1,494,129 | 9.30 ms |
-| Flickschusterei, `max` | 10,410,377 | 1,835,063 | 1,485,812 | 9.84 ms |
-| Flickschusterei, `max` and `comments all` | 10,373,729 | 1,831,903 | 1,482,901 | 9.86 ms |
-| minify-html 0.18.1, HTML only | 10,556,334 | 1,845,554 | 1,495,325 | 71.1 ms |
-| minify-html 0.18.1, with CSS and JS | 10,386,324 | 1,836,080 | 1,488,135 | 98.6 ms |
-| tdewolff/minify 2.24.8, with CSS and JS | 10,293,529 | 1,827,629 | 1,490,530 | 130 ms |
-| html-minifier-terser 7.2, HTML only | 10,894,619 | 1,856,938 | 1,498,982 | 1,204 ms |
-| html-minifier-terser 7.2, with CSS and JS | 10,710,892 | 1,843,440 | 1,486,894 | 2,589 ms |
+| original | 11,494,821 | 1,528,622 | | |
+| Flickschusterei, `safe` | 11,224,959 | 1,510,396 | 1.2 % | 5.73 ms |
+| Flickschusterei, `standard` | 10,640,593 | 1,492,272 | 2.4 % | 9.50 ms |
+| Flickschusterei, `max` | 10,307,240 | 1,477,031 | 3.4 % | 18.3 ms |
+| Flickschusterei, `max` and `comments all` | 10,270,547 | 1,474,211 | 3.6 % | 18.4 ms |
+| minify-html 0.18.1, HTML only | 10,556,334 | 1,495,325 | 2.2 % | 71.1 ms |
+| minify-html 0.18.1, with CSS and JS | 10,386,324 | 1,488,135 | 2.6 % | 98.3 ms |
+| tdewolff/minify 2.24.8, with CSS and JS | 10,293,529 | 1,490,530 | 2.5 % | 130 ms |
+| html-minifier-terser 7.2, HTML only | 10,894,619 | 1,498,982 | 1.9 % | 1,226 ms |
+| html-minifier-terser 7.2, with CSS and JS | 10,710,892 | 1,486,894 | 2.7 % | 2,634 ms |
 
 Most of these pages arrive minified already, so the totals understate what a
 hand-written template gains. minify-html removes every comment, so `comments
 all` is the like-for-like row. The other tools need the whole document in memory.
+
+With `comments all` it gives the smallest download on 26 of the 31 pages
+(`node bench/pages.mjs`). On
+phoenixframework.org and zeit.de another tool is up to 9 bytes ahead, on
+hexdocs.pm 65, on the Cloudflare page of stackoverflow.com 124 and on svelte.dev
+225. tdewolff/minify decodes a
+Base64 image in the first of these two and turns `\u003C` in strings into `<` in the
+second. Flickschusterei leaves `\u003C` alone, because it keeps such strings from becoming tags
+([more ideas left out](docs/transformations.md#looked-at-and-left-out)).
 
 ### What the bolder features add
 
 Corpus totals and the time of the core (`node bench/features.mjs`, Apple M4,
 one core, 16 KiB chunks):
 
-| | raw | gzip -6 | brotli -5 | time | throughput |
-|---|---:|---:|---:|---:|---:|
-| `safe` | 11,224,959 | 1,878,307 | 1,510,396 | 5.67 ms | 2,029 MB/s |
-| `standard` | 10,640,425 | 1,846,038 | 1,494,129 | 9.26 ms | 1,242 MB/s |
-| `max` | 10,410,377 | 1,835,063 | 1,485,812 | 9.86 ms | 1,165 MB/s |
-| `max` without `js_rewrite` | 10,539,256 | 1,838,996 | 1,488,648 | 9.63 ms | 1,194 MB/s |
-| `max` without `lenient` | 10,452,884 | 1,838,271 | 1,487,832 | 9.45 ms | 1,216 MB/s |
-| `max` without `entities` | 10,424,624 | 1,836,016 | 1,486,619 | 9.76 ms | 1,178 MB/s |
+| | raw | Brotli | time | throughput |
+|---|---:|---:|---:|---:|
+| `safe` | 11,224,959 | 1,510,396 | 5.78 ms | 1,990 MB/s |
+| `standard` | 10,640,593 | 1,492,272 | 9.51 ms | 1,209 MB/s |
+| `max` | 10,307,240 | 1,477,031 | 18.41 ms | 625 MB/s |
+| `max` without `js_rename` | 10,314,710 | 1,478,006 | 17.51 ms | 657 MB/s |
+| `max` without `js_syntax` | 10,309,587 | 1,477,049 | 18.15 ms | 633 MB/s |
+| `max` without `js_rewrite` | 10,437,269 | 1,480,306 | 18.09 ms | 636 MB/s |
+| `max` without `svg_path` | 10,360,403 | 1,480,553 | 16.31 ms | 705 MB/s |
+| `max` without `lenient` | 10,351,988 | 1,479,375 | 17.94 ms | 641 MB/s |
+| `max` without `entities` | 10,321,487 | 1,477,847 | 18.29 ms | 629 MB/s |
 
-`js_rewrite` depends on the page: most of its gain comes from nytimes.com, which
-embeds its data as one large object. Timings vary by a few percent between
+The scripts of these pages are mostly minified already, so `js_rename` finds
+little. Most of the gain of
+`js_rewrite` comes from nytimes.com, which embeds its data as one large object.
+Timings vary by a few percent between
 runs; the tables come from different runs.
 
 ## Tests
@@ -304,10 +372,14 @@ test/servers.sh        # needs Docker
 ```
 
 `make test` parses input and output with parse5 and compares the DOM (with scripting on and off), the
-JavaScript ASTs (acorn) and the CSS tokens (css-tree), for 166 hand-written
+JavaScript ASTs (acorn, eslint-scope) and the CSS tokens (css-tree), for 230 hand-written
 cases and the corpus at all three levels and in two more configurations. Under AddressSanitizer each input
 is also cut into small chunks and must give the same bytes as in one piece.
 `make fuzz` mutates corpus pages and checks the same. `make soup` throws random
-strings of tags, CSS and JavaScript tokens at it. `test/servers.sh` builds both
+strings of tags, CSS and JavaScript tokens at it, and random programs. `test/servers.sh` builds both
 modules and compares what nginx and Apache deliver with the command line tool.
-`test/cli.sh`, part of `make test`, covers the tool itself.
+`test/cli.sh`, part of `make test`, covers the tool itself, and
+`test/switches.mjs` every feature alone and every feature left out.
+
+`node test/test262.mjs DIR` runs the ECMAScript conformance tests (a checkout of
+tc39/test262) before and after minifying: 23,706 tests, no difference.

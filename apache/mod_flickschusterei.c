@@ -44,6 +44,7 @@ typedef struct {
     int                 comments;    /* -1 unset */
     apr_uint32_t        on, off;     /* feature bits switched explicitly */
     apr_size_t          max_tag;     /* 0 unset */
+    apr_size_t          max_script;  /* plus 1, 0 unset */
     apr_array_header_t *keep;        /* const char * */
     apr_array_header_t *types;       /* const char * */
 } flickschusterei_conf;
@@ -75,6 +76,7 @@ merge_conf(apr_pool_t *p, void *basev, void *addv)
     c->on = (base->on & ~add->off) | add->on;
     c->off = (base->off & ~add->on) | add->off;
     c->max_tag = add->max_tag ? add->max_tag : base->max_tag;
+    c->max_script = add->max_script ? add->max_script : base->max_script;
     c->keep = add->keep ? add->keep : base->keep;
     c->types = add->types ? add->types : base->types;
     return c;
@@ -91,6 +93,7 @@ build_cfg(const flickschusterei_conf *c, flick_cfg *cfg)
     if (c->whitespace != -1) cfg->whitespace = (uint8_t) c->whitespace;
     if (c->comments != -1) cfg->comments = (uint8_t) c->comments;
     if (c->max_tag) cfg->max_tag = (uint32_t) c->max_tag;
+    if (c->max_script) cfg->max_script = (uint32_t) (c->max_script - 1);
     if (c->keep) {
         for (i = 0; i < c->keep->nelts && i < FLICK_MAX_KEEP; i++) {
             cfg->keep[i] = APR_ARRAY_IDX(c->keep, i, const char *);
@@ -339,6 +342,17 @@ set_max_tag(cmd_parms *cmd, void *cv, const char *v)
     return NULL;
 }
 
+static const char *
+set_max_script(cmd_parms *cmd, void *cv, const char *v)
+{
+    apr_int64_t n = apr_atoi64(v);
+
+    (void) cmd;
+    if (n < 0 || n > 0x7fffffff || *v < '0' || *v > '9') return "FlickschustereiMaxScriptSize is a number of bytes";
+    ((flickschusterei_conf *) cv)->max_script = (apr_size_t) n + 1;
+    return NULL;
+}
+
 #define CTX (RSRC_CONF | ACCESS_CONF | OR_FILEINFO)
 
 static const command_rec commands[] = {
@@ -358,6 +372,8 @@ static const command_rec commands[] = {
                     "content types to process (default text/html)"),
     AP_INIT_TAKE1("FlickschustereiMaxTagSize", set_max_tag, NULL, CTX,
                   "bytes buffered for a single tag (default 262144)"),
+    AP_INIT_TAKE1("FlickschustereiMaxScriptSize", set_max_script, NULL, CTX,
+                  "bytes buffered for a script to rewrite (default 1048576)"),
     { NULL, { NULL }, NULL, 0, RAW_ARGS, NULL }
 };
 

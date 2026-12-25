@@ -1,0 +1,29 @@
+// The pages on which another minifier gives a smaller download than ours, after
+// brotli -5. That jumps by some bytes when a text merely moves, so each size is
+// the mean over six copies with a comment of another length in front.
+import { readFileSync } from 'node:fs';
+import { brotliCompressSync, constants } from 'node:zlib';
+import { dir, files, minify, num } from './run.mjs';
+import { all } from './tools.mjs';
+
+const COPIES = 6;
+function size(doc) {
+  let n = 0;
+  for (let i = 0; i < COPIES; i++) {
+    const copy = Buffer.concat([Buffer.from(`<!--${'x'.repeat(i * 7)}-->`), doc]);
+    n += brotliCompressSync(copy, { params: { [constants.BROTLI_PARAM_QUALITY]: 5 } }).length;
+  }
+  return Math.round(n / COPIES);
+}
+
+let behind = 0;
+for (const f of files) {
+  const ours = size(minify(['--level', 'max', '--comments', 'all'], f));
+  const better = [];
+  for (const [name, tool] of Object.entries(all)) {
+    const n = ours - size(Buffer.from(await tool(readFileSync(dir + f))));
+    if (n > 0) better.push(`${name} ${num(n)} smaller`);
+  }
+  if (better.length) { behind++; console.log(`${f}: ${num(ours)} bytes; ${better.join(', ')}`); }
+}
+console.log(`smallest on ${files.length - behind} of ${files.length} pages`);

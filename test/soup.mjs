@@ -20,6 +20,7 @@ const TOK = [
   '<!DOCTYPE html>', '&gt;', '&quot;', '&#39;', '&amp;', '<a href="?a=1&amp;b=2&amp;lt;">', '<i title="&lt;&amp;&gt;&#39;">',
   '<noscript>', '<noscript>', '</noscript>', '<b title="&lt;/noscript&gt;&lt;i&gt;">', '<b class="&lt;/noscript&gt;  x">',
   '<b title="</noscript&gt;<i>">', '<b title="</noscript">', '<b lang=x class=" a  </NOSCRIPT">',
+  '<svg>', '</svg>', '<path d="M 1,1">', '</path>', '<path/>', '<g>', '</g>', '<g>', '</g>', '<circle r="1">', '</circle>', '<foreignObject>', '</foreignObject>', '<desc>', '</desc>', '<text>', '</text>',
   '<title>', '</title>', '<textarea>', '</textarea>', '<pre>', '</pre>',
 ];
 const variants = [
@@ -45,9 +46,10 @@ const scrub = (v, mode) => {
   return mode === 'aggressive' ? v.replace(/[ \t\n\f\r]+/g, '') : v;
 };
 
-// After "<b><a></b>" even a space reopens the <a>, around whatever comes next.
+// After "<b><a></b>" even a space reopens the <a>, around whatever comes next;
+// so it does after any end tag that closes a parent of the <a>.
 // Aggressive mode drops that space, and the <a> with it: compare without them.
-const REOPENED = /<\/b>[ \n]/;
+const REOPENED = /<\/\w+>[ \n]/;
 const unwrap = (v) => (Array.isArray(v) ? v.flatMap((x) => (Array.isArray(x) && x.length === 3 && FORMATTING.has(x[0]) ? unwrap(x[2]) : [unwrap(x)])) : v);
 
 // Text right inside <table> moves in front of it, whitespace beside it does

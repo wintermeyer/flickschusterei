@@ -1,8 +1,9 @@
 /*
  * flick - streaming HTML flickschusterei core.
  *
- * A single-pass, constant-memory HTML minifier meant to sit inside a web
- * server's output filter chain. No dependencies beyond libc.
+ * A single-pass HTML minifier meant to sit inside a web server's output
+ * filter chain. It buffers one tag at most, and one script (cfg.max_script)
+ * if js_rename or js_syntax is on. No dependencies beyond libc.
  *
  * Contract: for every call the output is never longer than
  * flick_bound(s, n), so the caller sizes one buffer and the core writes
@@ -35,7 +36,9 @@ extern "C" {
  *   safe      comments and repeated whitespace in text; tags, scripts and
  *             styles stay as they are, byte for byte
  *   standard  whatever leaves valid HTML and the same DOM
- *   max       also whitespace next to blocks, `lenient` and `js_rewrite`
+ *   max       also whitespace next to blocks, `lenient`, `js_rewrite`,
+ *             the other
+ *             js_* and the svg_* features
  */
 #define FLICK_LEVEL_NONE     0
 #define FLICK_LEVEL_SAFE     1  /* the default */
@@ -68,6 +71,12 @@ extern "C" {
 #define FLICK_F_ENTITIES    0x100000u /* &amp; &gt; &quot; &#39; become the character where that is safe */
 #define FLICK_F_LENIENT     0x200000u /* lean on the parser's error recovery, see docs/transformations.md */
 #define FLICK_F_JS_REWRITE  0x400000u /* {"a":1} -> {a:1} in JS, "\u002F" -> "/" in JS and JSON */
+#define FLICK_F_SVG_PATH    0x800000u /* shorter numbers in <path d> and <polygon points>, same values */
+#define FLICK_F_SVG_XMLNS  0x1000000u /* drop the xmlns of an inline <svg>, which the parser ignores */
+#define FLICK_F_SVG_CLOSE  0x2000000u /* <path></path> -> <path/> */
+#define FLICK_F_JS_QUOTES  0x4000000u /* 'a' -> "a", "\"b\"" -> '"b"' in JS */
+#define FLICK_F_JS_RENAME  0x8000000u /* shorter names for local variables; buffers the script */
+#define FLICK_F_JS_SYNTAX  0x10000000u /* "{a;}" -> "a", true -> !0; buffers the script */
 
 /* the names that directives and options are made of */
 #define FLICK_FEATURES(X) \
@@ -93,9 +102,15 @@ extern "C" {
     X(attr_entities, FLICK_F_ATTR_ENTITIES) \
     X(entities, FLICK_F_ENTITIES) \
     X(lenient, FLICK_F_LENIENT) \
-    X(js_rewrite, FLICK_F_JS_REWRITE)
+    X(js_rewrite, FLICK_F_JS_REWRITE) \
+    X(svg_path, FLICK_F_SVG_PATH) \
+    X(svg_xmlns, FLICK_F_SVG_XMLNS) \
+    X(svg_close, FLICK_F_SVG_CLOSE) \
+    X(js_quotes, FLICK_F_JS_QUOTES) \
+    X(js_rename, FLICK_F_JS_RENAME) \
+    X(js_syntax, FLICK_F_JS_SYNTAX)
 
-#define FLICK_F_TAG_MASK      0x3f00ffu
+#define FLICK_F_TAG_MASK      0x3bf00ffu
 
 #define FLICK_MAX_KEEP 8
 
@@ -104,6 +119,7 @@ typedef struct {
     uint8_t     whitespace;
     uint8_t     comments;
     uint32_t    max_tag;                 /* bytes buffered for one tag before it is passed verbatim */
+    uint32_t    max_script;              /* longer scripts are neither renamed nor js_syntax'd */
     uint8_t     nkeep;                   /* comment prefixes that are always kept */
     uint8_t     keep_len[FLICK_MAX_KEEP];
     const char *keep[FLICK_MAX_KEEP];      /* not copied, must outlive the stream */

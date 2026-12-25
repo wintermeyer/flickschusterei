@@ -23,7 +23,9 @@ or when it is
 standard input is read.
 The result goes to standard output.
 Input from a pipe is passed on as it arrives, and memory use does not grow with
-the size of the document.
+the size of the document; level
+.B max
+holds one script at a time.
 .SH OPTIONS
 .TP
 .BR \-i ", " \-\-in\-place [ =\fISUFFIX\fR ]
@@ -66,7 +68,7 @@ Show the sizes on standard error.
 all that leaves valid HTML and the same DOM,
 .B max
 also whitespace next to block elements, end tags that the parser closes anyway,
-and the quotes of object keys in scripts.
+and shortens scripts, local variable names included, and SVG paths.
 .B none
 starts with everything off.
 The options below change single points of the level, in any order.
@@ -93,12 +95,27 @@ Keep comments that start with
 .IR TEXT .
 .TP
 .BR \-\-enable =\fIFEATURE\fR ", " \-\-disable =\fIFEATURE\fR
-Switch a single feature.
+Switch single features, separated by commas.
 .B \-\-help
 lists them.
+.B \-\-disable=js,attr\-js
+leaves all JavaScript alone,
+.B \-\-disable=js\-rename
+only the names in it.
 .TP
 .BR \-\-max\-tag =\fIBYTES\fR
 Leave tags longer than this alone (default 262144).
+.TP
+.BR \-\-max\-script =\fIBYTES\fR
+Do not rename variables in scripts longer than this, nor rewrite their
+statements (default 1048576).
+.TP
+.BR \-\-compressor =\fICOMMAND\fR
+Pass both versions through
+.I COMMAND
+(run by the shell, from standard input to standard output) and give out the
+original if the result comes out larger.
+Input from a pipe is then read to its end first.
 .TP
 .BR \-h ", " \-\-help
 Show a summary, including the options for benchmarks.
@@ -116,7 +133,7 @@ for wrong usage.
 .nf
 flickschusterei index.html > index.min.html
 flickschusterei \-l max index.html > index.min.html
-curl \-s https://example.com/ | flickschusterei | gzip > page.html.gz
+curl \-s https://example.com/ | flickschusterei | brotli \-c > page.html.br
 flickschusterei \-rn public/
 flickschusterei \-riv public/
 flickschusterei \-\-in\-place=.orig index.html

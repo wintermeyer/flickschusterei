@@ -4,21 +4,14 @@
 // for our rows by the core itself (run.mjs).
 // Usage: node compare.mjs [page...]
 import { readFileSync } from 'node:fs';
-import minifyHtml from '@minify-html/node';
-import { minify as tdewolff } from '@tdewolff/minify';
-import { minify as hmt } from 'html-minifier-terser';
 import { dir, minify, num, pick, sizes, time, total } from './run.mjs';
+import { all, htmlOnly } from './tools.mjs';
 
 const pages = process.argv.slice(2);
 const names = pick(pages);
 const docs = names.map((f) => readFileSync(dir + f));
 const runs = pages.length ? 7 : 1;
 
-const terser = {
-  collapseWhitespace: true, removeComments: true, removeAttributeQuotes: true, removeOptionalTags: true,
-  collapseBooleanAttributes: true, removeRedundantAttributes: true, removeScriptTypeAttributes: true,
-  removeStyleLinkTypeAttributes: true, sortAttributes: true, continueOnParseError: true,
-};
 // ours are argument lists, the others functions
 const tools = {
   original: null,
@@ -26,11 +19,8 @@ const tools = {
   'flickschusterei standard': ['--level', 'standard'],
   'flickschusterei max': ['--level', 'max'],
   'flickschusterei max, comments all': ['--level', 'max', '--comments', 'all'],
-  'minify-html (html only)': (b) => minifyHtml.minify(b, {}),
-  'minify-html (+css +js)': (b) => minifyHtml.minify(b, { minify_css: true, minify_js: true }),
-  'tdewolff/minify (+css +js)': (b) => tdewolff('text/html', b.toString()),
-  'html-minifier-terser (html only)': (b) => hmt(b.toString(), terser),
-  'html-minifier-terser (+css +js)': (b) => hmt(b.toString(), { ...terser, minifyCSS: true, minifyJS: true }),
+  ...htmlOnly,
+  ...all,
 };
 
 const table = (...cells) => console.log(cells[0].padEnd(38) + cells.slice(1).map((c) => String(c).padStart(12)).join(''));

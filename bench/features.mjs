@@ -6,7 +6,7 @@ const configs = [
   ['`safe`', []],
   ['`standard`', ['--level', 'standard']],
   ['`max`', ['--level', 'max']],
-  ...['js_rewrite', 'lenient', 'entities'].map((f) => [`\`max\` without \`${f}\``, ['--level', 'max', '--disable', f.replace('_', '-')]]),
+  ...['js_rename', 'js_syntax', 'js_rewrite', 'svg_path', 'lenient', 'entities'].map((f) => [`\`max\` without \`${f}\``, ['--level', 'max', '--disable', f.replace(/_/g, '-')]]),
 ];
 
 const times = time(configs.map(([, args]) => args));

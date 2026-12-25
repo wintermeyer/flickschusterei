@@ -12,6 +12,7 @@
  */
 #include "flick.h"
 #include "flick_dsp.h"
+#include "flick_js.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -465,6 +466,8 @@ typedef struct {
 static kw_ent KW_EL[1 << KW_EL_BITS];
 static name16 EL_KEY[E_count];
 static kw_ent KW_ATTR[1 << KW_ATTR_BITS];
+#define KW_SVG_BITS  7
+static kw_ent KW_SVG[1 << KW_SVG_BITS];
 
 static unsigned
 kw_hash(name16 k, int bits)
@@ -518,22 +521,34 @@ name_key(int id, name16 k)
 /*
  * "\u002F" in a string is "/" and nothing else. Serializers write it so that
  * no "</script" can come up in the data they embed, and use it for every
- * slash in there. It stays behind a '<', and behind a 't': "</script\u002F" and
- * "</noscript\u002F" would become end tags. While we do not
- * know what follows the backslash, the first `held` bytes of it wait here.
+ * slash in there. It stays behind a '<', and behind "pt": "</script\u002F" and
+ * "</noscript\u002F" would become end tags. While we do not know what follows
+ * the backslash, the first `held` bytes of it wait here.
  */
 static const char USLASH[] = "\\u002F";
 
 typedef struct {
     uint8_t held;
     uint8_t prev;   /* the last byte written inside the string */
+    uint8_t prev2;  /* and the one before it */
     uint8_t on;     /* FLICK_F_JS_REWRITE */
 } str_esc;
 
 INLINE int
 esc_stays(const str_esc *e)
 {
-    return !e->on || e->prev == '<' || (e->prev | 0x20) == 't';
+    return !e->on || e->prev == '<'
+           || ((e->prev | 0x20) == 't' && (e->prev2 | 0x20) == 'p');
+}
+
+/* n bytes that end at o were written */
+INLINE void
+esc_note(str_esc *e, const uint8_t *o, size_t n)
+{
+    if (n) {
+        e->prev2 = n > 1 ? o[-2] : e->prev;
+        e->prev = o[-1];
+    }
 }
 
 /* what waited is written as it was; nothing happens if nothing did */
@@ -567,7 +582,8 @@ esc_run(str_esc *e, const uint8_t *p, const uint8_t *end, uint8_t **po)
         if (e->held == 1 && (c != 'u' || esc_stays(e))) {
             /* some other escape: these two bytes belong together */
             o = esc_flush(e, o);
-            *o++ = e->prev = c;
+            *o++ = c;
+            esc_note(e, o, 2);
             p++;
             break;
         }
@@ -592,7 +608,7 @@ enum {
     JS_UNI2, JS_UNI3,
     JS_LC, JS_LC_E2, JS_LC_E280,
     JS_BC_START, JS_BC, JS_BC_STAR, JS_BCK, JS_BCK_STAR,
-    JS_KEY, JS_STR, JS_STR_ESC_CR,
+    JS_KEY, JS_HOLD, JS_STR, JS_STR_ESC_CR,
     JS_TPL, JS_TPL_ESC, JS_TPL_DOLLAR,
     JS_RE, JS_RE_ESC, JS_RE_CLASS, JS_RE_CLASS_ESC
 };
@@ -603,10 +619,19 @@ enum {
 };
 
 #define JS_TPL_MAX 8
+#define JS_HOLD_MAX 65536   /* longer strings keep the quotes they have */
 #define JS_KEY_MAX 40   /* longer keys keep their quotes */
 
+/* a string whose end is not there yet, without its opening quote */
 typedef struct {
-    uint8_t  st, last, prev, ws, ls, gap, hc, q, cnl, keep_bang, uni;
+    uint8_t *b;
+    size_t   len, cap;
+    int      esc;      /* it ends in a backslash that belongs to the next byte */
+} js_hold;
+
+typedef struct {
+    js_hold *hold;     /* NULL: the quotes of strings stay */
+    uint8_t  st, last, prev, ws, ls, gap, hc, q, cnl, cu, keep_bang, uni;
     str_esc  esc;
     uint8_t  wlen, wdot;
     char     w[12];
@@ -633,11 +658,89 @@ js_init(jsmin *j, uint32_t f)
     j->keys = j->esc.on = (f & FLICK_F_JS_REWRITE) != 0;
 }
 
+static uint8_t *js_feed(jsmin *j, const uint8_t *p, const uint8_t *end, uint8_t *o);
+
+static int
+js_hold_room(js_hold *h, size_t n)
+{
+    size_t   cap = n < 512 ? 1024 : 2 * n;
+    uint8_t *b;
+
+    if (n <= h->cap) return 1;
+    b = realloc(h->b, cap);
+    if (!b) return 0;
+    h->b = b;
+    h->cap = cap;
+    return 1;
+}
+
+/* the end of a string is not coming, or too far away: go on without it */
+static uint8_t *
+js_hold_flush(jsmin *j, uint8_t *o)
+{
+    size_t n;
+
+    if (j->st != JS_HOLD) return o;
+    *o++ = j->esc.prev = j->q;
+    j->st = JS_STR;
+    n = j->hold->len;
+    j->hold->len = 0;
+    j->hold->esc = 0;
+    return n ? js_feed(j, j->hold->b, j->hold->b + n, o) : o;
+}
+
+/* the closing quote, or whatever ends a string by mistake; end if neither is here */
+static const uint8_t *
+js_str_end(const uint8_t *p, const uint8_t *end, uint8_t q, int *esc)
+{
+    for (; p < end; p++) {
+        if (*esc) *esc = 0;
+        else if (*p == '\\') *esc = 1;
+        else if (*p == q || *p == '\n' || *p == '\r') break;
+    }
+    return p;
+}
+
+/* writes a string with the quotes that need fewer backslashes, '"' if in doubt */
+static uint8_t *
+js_str_put(const uint8_t *v, const uint8_t *e, str_esc *esc, uint8_t *o)
+{
+    const uint8_t *p;
+    size_t         dq = 0, sq = 0;
+    uint8_t        q;
+
+    for (p = v; p < e; p++) {
+        if (*p == '\\') p++;
+        dq += *p == '"';
+        sq += *p == '\'';
+    }
+    q = dq <= sq ? '"' : '\'';
+    *o++ = esc->prev = q;
+    for (p = v; p < e; ) {
+        uint8_t c = *p;
+
+        if (c == '\\' && (p[1] == '"' || p[1] == '\'')) {
+            c = *++p;
+        } else if (c == '\\') {
+            p = esc_run(esc, p, e, &o);
+            continue;
+        }
+        if (c == q) *o++ = '\\';
+        *o++ = c;
+        esc_note(esc, o, 1);
+        p++;
+    }
+    o = esc_flush(esc, o);
+    *o++ = q;
+    return o;
+}
+
 /* the string that might have been a key is none, or cannot do without quotes */
 static uint8_t *
 js_key_flush(jsmin *j, uint8_t *o)
 {
     if (j->st != JS_KEY) return o;
+    if (j->kq && j->hold) j->q = '"';   /* there is no quote in a key */
     *o++ = j->q;
     memcpy(o, j->key, j->klen);
     o += j->klen;
@@ -645,7 +748,7 @@ js_key_flush(jsmin *j, uint8_t *o)
         *o++ = j->q;
         j->st = JS_CODE; j->last = JT_STR; j->prev = j->q;
     } else {
-        j->st = JS_STR; j->esc.prev = o[-1];
+        j->st = JS_STR; esc_note(&j->esc, o, (size_t) j->klen + 1);
     }
     return o;
 }
@@ -743,7 +846,7 @@ js_go_verbatim(jsmin *j, uint8_t *o)
 {
     uint8_t st;
 
-    o = js_key_flush(j, o);
+    o = js_key_flush(j, js_hold_flush(j, o));
     st = j->st;
     if (st == JS_VERBATIM) return o;
     j->st = JS_VERBATIM;
@@ -888,6 +991,20 @@ js_feed(jsmin *j, const uint8_t *p, const uint8_t *end, uint8_t *o)
                     j->st = JS_KEY; j->klen = j->kq = 0;
                     continue;
                 }
+                if (j->hold) {
+                    /* most strings are all here and need no second look */
+                    o[0] = '"';
+                    n = span_copy(o + 1, p, (size_t) (end - p), c == '"' ? &SET_DQ : &SET_SQ);
+                    if (n <= JS_HOLD_MAX && p + n < end && p[n] == c && (c == '"' || !memchr(p, '"', n))) {
+                        p += n + 1;
+                        o += n + 1;
+                        *o++ = j->prev = '"';
+                        j->last = JT_STR;
+                        continue;
+                    }
+                    j->st = JS_HOLD;
+                    continue;
+                }
                 *o++ = j->esc.prev = c; j->st = JS_STR;
                 continue;
             }
@@ -964,7 +1081,7 @@ js_feed(jsmin *j, const uint8_t *p, const uint8_t *end, uint8_t *o)
 
         case JS_SLASH:
             if (c == '/') { j->st = JS_LC; p++; continue; }
-            if (c == '*') { j->st = JS_BC_START; j->cnl = 0; p++; continue; }
+            if (c == '*') { j->st = JS_BC_START; j->cnl = j->cu = 0; p++; continue; }
             {
                 int re = j->last == JT_NONE || j->last == JT_OPEN
                          || j->last == JT_CBRACE || j->last == JT_CPAREN_CTRL
@@ -1058,9 +1175,14 @@ js_feed(jsmin *j, const uint8_t *p, const uint8_t *end, uint8_t *o)
         case JS_BC:
             while (p < end && (c = *p) != '*') {
                 if (c == '\n' || c == '\r') j->cnl = 1;
+                /* U+2028 and U+2029 are line ends, too */
+                if (c == 0xe2) j->cu = 1;
+                else if (j->cu == 1 && c == 0x80) j->cu = 2;
+                else if (j->cu) { if (j->cu == 2 && (c | 1) == 0xa9) j->cnl = 1; j->cu = 0; }
                 p++;
             }
             if (p == end) return o;
+            j->cu = 0;
             j->st = JS_BC_STAR; p++;
             continue;
         case JS_BC_STAR:
@@ -1109,15 +1231,49 @@ js_feed(jsmin *j, const uint8_t *p, const uint8_t *end, uint8_t *o)
                 j->st = JS_CODE; j->last = JT_STR; j->prev = o[-1];
                 continue;
             }
+            if (!j->kq && j->hold && js_hold_room(j->hold, j->klen)) {
+                memcpy(j->hold->b, j->key, j->klen);
+                j->hold->len = j->klen;
+                j->st = JS_HOLD;
+                continue;
+            }
             o = js_key_flush(j, o);
             continue;
+
+        case JS_HOLD: {
+            js_hold       *h = j->hold;
+            const uint8_t *e = js_str_end(p, end, j->q, &h->esc);
+            size_t         n = (size_t) (e - p);
+            int            done = e < end && *e == j->q;
+
+            if (h->len + n > JS_HOLD_MAX || (e < end && !done)) {
+                o = js_hold_flush(j, o);
+                continue;
+            }
+            if (!done || h->len) {
+                if (!js_hold_room(h, h->len + n)) {
+                    o = js_hold_flush(j, o);
+                    continue;
+                }
+                memcpy(h->b + h->len, p, n);
+                h->len += n;
+                if (!done) return o;
+                o = js_str_put(h->b, h->b + h->len, &j->esc, o);
+                h->len = 0;
+            } else {
+                o = js_str_put(p, e, &j->esc, o);
+            }
+            p = e + 1;
+            j->st = JS_CODE; j->last = JT_STR; j->prev = o[-1];
+            continue;
+        }
 
         case JS_STR:
             if (!j->esc.held) {
                 size_t n = span_copy(o, p, (size_t) (end - p), j->q == '"' ? &SET_DQ : &SET_SQ);
 
                 o += n; p += n;
-                if (n) j->esc.prev = o[-1];
+                esc_note(&j->esc, o, n);
                 if (p == end) return o;
                 c = *p;
             }
@@ -1212,8 +1368,11 @@ js_finish(jsmin *j, uint8_t *o)
     } else if (j->st == JS_DOT) {
         o = js_sep(j, '.', o);
         *o++ = '.';
+    } else if (j->st == JS_BC_START || j->st == JS_BC || j->st == JS_BC_STAR) {
+        /* a comment without an end is an error, and has to stay one */
+        *o++ = '/'; *o++ = '*';
     }
-    return esc_flush(&j->esc, js_key_flush(j, o));
+    return esc_flush(&j->esc, js_key_flush(j, js_hold_flush(j, o)));
 }
 
 /* ------------------------------------------------------------------ */
@@ -1486,7 +1645,8 @@ css_finish(cssmin *s, uint8_t *o, int is_attr)
 
 enum { M_DATA, M_RAW, M_COMMENT, M_COPY_GT, M_CDATA, M_VTAG, M_PLAIN };
 enum { K_START, K_END, K_TEXT, K_WS, K_COMMENT, K_EOF };
-enum { R_VERB, R_JS, R_CSS, R_JSON, R_TITLE };
+/* R_SCRIPT: collects a script for flick_js.c, then goes on like R_JS */
+enum { R_VERB, R_SCRIPT, R_JS, R_CSS, R_JSON, R_TITLE };
 enum { CK_SMALL, CK_TAG };
 
 /* a set of element ids; bit 0 says that one of them is a special element */
@@ -1539,6 +1699,16 @@ struct flick {
     uint8_t  json_str;     /* inside a string */
     str_esc  json_esc;
     uint8_t  nisland;
+    /*
+     * svg_ok: the parser is inside an <svg> that holds nothing but SVG_NAMES,
+     * each closed by its own end tag. Anything else could have thrown it back
+     * into HTML, where "<path/>" is a start tag; then we keep our hands off.
+     */
+    uint8_t  svg_ok, svg_text, nsvg;
+    uint8_t  svg_open[16];
+    /* a start tag that still lacks its '>'; 2: a '/' needs a space before it */
+    uint8_t  half, half_len;
+    uint8_t  half_name[16];
     uint16_t p_open;       /* at least as many as there are <p> on the stack */
     uint16_t sp;
     uint32_t pre_depth, foreign_depth;
@@ -1546,6 +1716,10 @@ struct flick {
     uint8_t *carry;
     size_t   clen, ccap;
     jsmin    js;
+    js_hold  hold;
+    uint8_t *script;       /* R_SCRIPT: what has come so far */
+    size_t   script_len, script_cap;
+    uint8_t  script_how;   /* for flick_js_rewrite() */
     cssmin   css;
     uint16_t stack[FLICK_STACK];
 };
@@ -1555,6 +1729,7 @@ flick_cfg_default(flick_cfg *cfg)
 {
     memset(cfg, 0, sizeof(*cfg));
     cfg->max_tag = 256 * 1024;
+    cfg->max_script = 1024 * 1024;
     flick_cfg_level(cfg, FLICK_LEVEL_SAFE);
 }
 
@@ -1567,7 +1742,9 @@ flick_cfg_level(flick_cfg *cfg, int level)
     cfg->flags = level == FLICK_LEVEL_NONE ? 0
                : level == FLICK_LEVEL_SAFE ? FLICK_F_CONTROL
                : level == FLICK_LEVEL_STANDARD ? standard
-               : standard | FLICK_F_LENIENT | FLICK_F_JS_REWRITE;
+               : standard | FLICK_F_LENIENT | FLICK_F_JS_REWRITE
+                 | FLICK_F_SVG_PATH | FLICK_F_SVG_XMLNS | FLICK_F_SVG_CLOSE | FLICK_F_JS_QUOTES
+                 | FLICK_F_JS_RENAME | FLICK_F_JS_SYNTAX;
     cfg->whitespace = level == FLICK_LEVEL_NONE ? FLICK_WS_OFF
                     : level == FLICK_LEVEL_MAX ? FLICK_WS_AGGRESSIVE : FLICK_WS_COLLAPSE;
     cfg->comments = level == FLICK_LEVEL_NONE ? FLICK_COMMENTS_KEEP : FLICK_COMMENTS_SAFE;
@@ -1597,13 +1774,15 @@ flick_destroy(flick *s)
 {
     if (!s) return;
     free(s->carry);
+    free(s->hold.b);
+    free(s->script);
     free(s);
 }
 
 size_t
 flick_bound(const flick *s, size_t n)
 {
-    return n + s->clen + FLICK_SLACK;
+    return n + s->clen + s->hold.len + s->script_len + FLICK_SLACK;
 }
 
 int
@@ -1921,7 +2100,8 @@ resolve_pending(flick *s, int kind, int id, unsigned fl, uint8_t *o)
                 omit = st == E_dt || st == E_dd || (endp && (fl & EF_IMPL));
                 break;
             case E_p:
-                omit = (kind == K_START && (fl & EF_PCLOSE))
+                /* not before a table: without a doctype it stays in the <p> */
+                omit = (kind == K_START && (fl & EF_PCLOSE) && id != E_table)
                        || (endp && (fl & EF_IMPL));
                 break;
             case E_rt: case E_rp:
@@ -2027,6 +2207,7 @@ resolve_pending(flick *s, int kind, int id, unsigned fl, uint8_t *o)
 INLINE uint8_t *
 resolve(flick *s, int kind, int id, unsigned fl, uint8_t *o)
 {
+    if (UNLIKELY(s->half)) { *o++ = '>'; s->half = 0; }
     s->lt_prev = s->lt;
     s->lt = 0;
     s->ws_keep = 0;
@@ -2122,8 +2303,8 @@ done:
 
 #define MAX_ATTRS 48
 
-enum { A_PLAIN, A_CLASS, A_STYLE, A_ON, A_TYPE, A_LANG, A_BOOL };
-enum { ST_JS, ST_JSMIME, ST_JSON, ST_OTHER };
+enum { A_PLAIN, A_CLASS, A_STYLE, A_ON, A_TYPE, A_LANG, A_BOOL, A_XMLNS, A_D, A_POINTS, A_OWN };
+enum { ST_JS, ST_MODULE, ST_JSMIME, ST_JSON, ST_OTHER };
 
 typedef struct {
     const uint8_t *n0, *n1, *v0, *v1;
@@ -2139,6 +2320,22 @@ static const char *const BOOL_ATTRS[] = {
     "itemscope", "loop", "multiple", "muted", "nomodule", "novalidate", "open",
     "playsinline", "readonly", "required", "reversed", "selected", NULL
 };
+
+/*
+ * What may stand in an <svg> that we rewrite. Shapes and containers come first:
+ * whitespace next to them is never rendered. Longer
+ * names than a name16 holds are not possible here.
+ */
+static const char *const SVG_NAMES[] = {
+    "path", "polygon", "polyline",
+    "circle", "rect", "line", "ellipse", "g", "defs", "stop", "use", "symbol",
+    "lineargradient", "radialgradient", "clippath", "mask", "pattern", "marker",
+    "image", "filter", "fegaussianblur", "feoffset", "feblend", "feflood",
+    "fecolormatrix", "fecomposite", "femerge", "femergenode", "animate",
+    "animatetransform", "animatemotion", "set", "svg",
+    "text", "tspan", "textpath", "a", "title", "desc", NULL
+};
+enum { SVG_PATH = 1, SVG_POLYLINE = 3, SVG_SVG = 33, SVG_TITLE = 38 };
 
 static int
 ci_eq(const uint8_t *a, size_t n, const char *lit)
@@ -2177,6 +2374,11 @@ bswap64(uint64_t x)
 #endif
 }
 
+/* values that are different on every element */
+static const char *const OWN_ATTRS[] = {
+    "alt", "content", "href", "id", "src", "srcset", "title", NULL
+};
+
 static void
 kw_tables_init(void)
 {
@@ -2193,6 +2395,12 @@ kw_tables_init(void)
     kw_add(KW_ATTR, KW_ATTR_BITS, "class", A_CLASS + 1);
     kw_add(KW_ATTR, KW_ATTR_BITS, "style", A_STYLE + 1);
     kw_add(KW_ATTR, KW_ATTR_BITS, "language", A_LANG + 1);
+    kw_add(KW_ATTR, KW_ATTR_BITS, "xmlns", A_XMLNS + 1);
+    kw_add(KW_ATTR, KW_ATTR_BITS, "xmlns:xlink", A_XMLNS + 1);
+    kw_add(KW_ATTR, KW_ATTR_BITS, "d", A_D + 1);
+    kw_add(KW_ATTR, KW_ATTR_BITS, "points", A_POINTS + 1);
+    for (b = SVG_NAMES, i = 1; *b; b++, i++) kw_add(KW_SVG, KW_SVG_BITS, *b, i);
+    for (b = OWN_ATTRS; *b; b++) kw_add(KW_ATTR, KW_ATTR_BITS, *b, A_OWN + 1);
     for (b = BOOL_ATTRS; *b; b++) kw_add(KW_ATTR, KW_ATTR_BITS, *b, A_BOOL + 1);
 }
 
@@ -2213,7 +2421,8 @@ script_type(const uint8_t *v0, const uint8_t *v1)
     if (n == 0) return ST_JS;
     if (ci_eq(v0, n, "text/javascript") || ci_eq(v0, n, "application/javascript"))
         return ST_JSMIME;
-    if (ci_eq(v0, n, "module") || ci_eq(v0, n, "text/ecmascript")
+    if (ci_eq(v0, n, "module")) return ST_MODULE;
+    if (ci_eq(v0, n, "text/ecmascript")
         || ci_eq(v0, n, "application/ecmascript")
         || ci_eq(v0, n, "application/x-javascript")
         || ci_eq(v0, n, "text/jscript") || ci_eq(v0, n, "text/livescript")
@@ -2225,12 +2434,21 @@ script_type(const uint8_t *v0, const uint8_t *v1)
     return ST_OTHER;
 }
 
+/*
+ * The order that compresses best: "<div class=" comes up all the time, the
+ * other names follow by the alphabet, and values that never repeat go last,
+ * where they do not part what does. -1,700 bytes against the alphabet alone
+ * after gzip on the corpus, and as much after brotli.
+ */
 static int
 name_cmp(const attr_t *a, const attr_t *b)
 {
+    int ga = a->kind == A_CLASS ? 0 : a->kind == A_OWN ? 2 : 1;
+    int gb = b->kind == A_CLASS ? 0 : b->kind == A_OWN ? 2 : 1;
     size_t la = (size_t) (a->n1 - a->n0), lb = (size_t) (b->n1 - b->n0);
     size_t i, m = la < lb ? la : lb;
 
+    if (ga != gb) return ga - gb;
     if (la <= 16 && lb <= 16 && a->rank != b->rank) return a->rank < b->rank ? -1 : 1;
     for (i = 0; i < m; i++) {
         int d = (int) LOW[a->n0[i]] - (int) LOW[b->n0[i]];
@@ -2327,9 +2545,17 @@ raw_enter(flick *s, int id, int stype, int css_ok)
         break;
     case E_script:
         s->raw_script = 1;
-        if ((stype == ST_JS || stype == ST_JSMIME) && (s->f & FLICK_F_JS)) {
+        if (stype <= ST_JSMIME && (s->f & FLICK_F_JS)) {
             s->raw_kind = R_JS;
+            if (s->f & (FLICK_F_JS_RENAME | FLICK_F_JS_SYNTAX)) {
+                s->raw_kind = R_SCRIPT;
+                s->script_len = 0;
+                s->script_how = (uint8_t) ((stype == ST_MODULE ? FLICK_JS_MODULE : 0)
+                                           | (s->f & FLICK_F_JS_RENAME ? FLICK_JS_RENAME : 0)
+                                           | (s->f & FLICK_F_JS_SYNTAX ? FLICK_JS_SYNTAX : 0));
+            }
             js_init(&s->js, s->f);
+            if (s->f & FLICK_F_JS_QUOTES) s->js.hold = &s->hold;
         } else if (stype == ST_JSON && (s->f & FLICK_F_JSON)) {
             s->raw_kind = R_JSON;
             s->json_str = 0;
@@ -2416,7 +2642,8 @@ start_effects(flick *s, int id, unsigned fl, uint16_t key, int self_close,
         if (fl & EF_PRE) s->pre_depth++;
     }
 
-    if (fl & EF_BLOCK) s->at_boundary = 1;
+    /* a button stands in the line, but its content is a box of its own */
+    if ((fl & EF_BLOCK) || id == E_button) s->at_boundary = 1;
     else if (!(fl & EF_TRANSP)) s->at_boundary = 0;
 }
 
@@ -2504,6 +2731,145 @@ has_noscript_end(const uint8_t *v, size_t n)
     return 0;
 }
 
+/* the number of a tag inside an <svg> we follow, 0 for any other */
+static int
+svg_tag(flick *s, name16 key, int is_end)
+{
+    int n;
+
+    if (!s->svg_ok) return 0;
+    n = kw_find(KW_SVG, KW_SVG_BITS, key);
+    if (is_end) {
+        if (n && s->nsvg && s->svg_open[s->nsvg - 1] == n) {
+            s->nsvg--;
+            s->svg_text = 0;
+            return n;
+        }
+    } else if (n && !s->svg_text) {
+        return n;   /* the contents of <title> and <desc> are HTML */
+    }
+    s->svg_ok = 0;
+    return 0;
+}
+
+static void
+svg_push(flick *s, int n)
+{
+    if (s->nsvg == sizeof(s->svg_open)) { s->svg_ok = 0; return; }
+    s->svg_open[s->nsvg++] = (uint8_t) n;
+    s->svg_text = n >= SVG_TITLE;
+}
+
+/*
+ * Path data and lists of points with the same numbers in fewer bytes: "0.50"
+ * is ".5", a separator goes where the next number cannot run into the last,
+ * and a command that repeats the one before goes too. No number changes its
+ * value. Returns the new length, or 0 if this is not flawless path data.
+ * A comma separates where the attribute has no quotes.
+ */
+NOINLINE size_t
+svg_numbers(const uint8_t *v, size_t len, uint8_t *dst, int points, uint8_t sep)
+{
+    const uint8_t *p = v, *end = v + len;
+    uint8_t       *o = dst;
+    uint8_t        cmd = points ? 'L' : 0, implied = 0;
+    unsigned       n = 0, want = points ? 1 : 0, sets = 1;
+    int            glue = 0;   /* 0: nothing before, 1: "12", 2: "1.5", 3: a flag */
+    int            gap;        /* there was a separator in front of this token */
+    int            comma = 0, any = 0;   /* any: a number since the command */
+
+    for (;;) {
+        const uint8_t *i0, *i1, *f0, *f1;
+        uint8_t        c;
+        int            neg, digits;
+
+        gap = 0;
+        while (p < end && (ISWS(*p) || *p == ',')) {
+            if (*p == ',') {
+                if (comma || !any) return 0;
+                comma = 1;
+            }
+            gap = 1;
+            p++;
+        }
+        if (p == end) break;
+        c = *p;
+        if (T[c] & T_ALPHA) {
+            uint8_t l = LOW[c];
+
+            if (points || comma || n || !sets || (!cmd && l != 'm')) return 0;
+            switch (l) {
+            case 'm': case 'l': case 't': want = 2; break;
+            case 'h': case 'v': want = 1; break;
+            case 's': case 'q': want = 4; break;
+            case 'c': want = 6; break;
+            case 'a': want = 7; break;
+            case 'z': want = 0; break;
+            default: return 0;
+            }
+            p++;
+            if (c != implied || l == 'm' || l == 'z') { *o++ = c; glue = 0; }
+            cmd = c;
+            implied = c == 'M' ? 'L' : c == 'm' ? 'l' : c;
+            sets = l == 'z';
+            any = 0;
+            continue;
+        }
+        if (!want) return 0;
+        comma = 0;
+        any = 1;
+        if (want == 7 && (n == 3 || n == 4)) {
+            /* The flags of an arc are one digit each and need no separator.
+               "0 0 1" stays anyway: it is everywhere, so it compresses better
+               than "0 01", and copies of the icon in a script look the same. */
+            if (c != '0' && c != '1') return 0;
+            if (n == 3 || gap) *o++ = sep;
+            *o++ = c;
+            p++;
+            n++;
+            glue = 3;
+            continue;
+        }
+
+        neg = c == '-';
+        if (neg || c == '+') p++;
+        i0 = p;
+        while (p < end && (T[*p] & T_DIGIT)) p++;
+        i1 = f0 = f1 = p;
+        digits = i1 > i0;
+        if (p < end && *p == '.') {
+            f0 = ++p;
+            while (p < end && (T[*p] & T_DIGIT)) p++;
+            f1 = p;
+            /* "1." is an error to some parsers */
+            if (f1 == f0) return 0;
+            digits = 1;
+        }
+        if (!digits) return 0;
+        if (p < end && (*p == 'e' || *p == 'E')) return 0;   /* nobody writes that */
+        while (i0 < i1 && *i0 == '0') i0++;
+        while (f1 > f0 && f1[-1] == '0') f1--;
+        if (i0 == i1 && f0 == f1) {
+            if (glue == 3 ? gap : glue) *o++ = sep;
+            *o++ = '0';
+            glue = 1;
+        } else {
+            if (neg) *o++ = '-';
+            else if (glue == 3 ? gap : glue && (i0 < i1 || glue == 1)) *o++ = sep;
+            while (i0 < i1) *o++ = *i0++;
+            glue = 1;
+            if (f0 < f1) {
+                *o++ = '.';
+                while (f0 < f1) *o++ = *f0++;
+                glue = 2;
+            }
+        }
+        if (++n == want) { n = 0; sets = 1; }
+    }
+    if (n || !sets || comma || !cmd) return 0;
+    return (size_t) (o - dst);
+}
+
 static const uint8_t *
 start_tag(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po)
 {
@@ -2513,7 +2879,7 @@ start_tag(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po)
     name16         key;
     unsigned       nat = 0, i, fl, tf;
     int            self_close = 0, overflow = 0, tight = 0, after_quoted = 0;
-    int            id, foreign, stype = ST_JS, css_ok = 1, raw, lower;
+    int            id, foreign, stype = ST_JS, css_ok = 1, raw, lower, svg = 0, last_unq = 0;
     size_t         nlen;
     uint8_t       *o, *t0;
 
@@ -2593,12 +2959,18 @@ start_tag(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po)
     lower = !foreign && !(fl & EF_FOREIGN) && (tf & FLICK_F_LOWERCASE);
 
     /* an overlong tag is opaque: nothing before it may depend on what it is */
+    if (foreign) {
+        svg = svg_tag(s, key, 0);
+        fl = svg && svg <= SVG_SVG ? EF_BLOCK : 0;
+    }
     if (UNLIKELY((size_t) (q - p) > s->cfg.max_tag)) {
         overflow = 1;
+        svg = 0;
         o = resolve(s, K_TEXT, 0, 0, *po);
     } else {
-        o = resolve(s, K_START, foreign ? 0 : id, foreign ? 0 : fl, *po);
+        o = resolve(s, K_START, foreign ? 0 : id, fl, *po);
     }
+    if (foreign) fl = EL[id].fl;
     t0 = o;
 
     /* classify attributes; some decide the fate of the element's content */
@@ -2608,6 +2980,13 @@ start_tag(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po)
         order[i] = (uint8_t) i;
         a->kind = (uint8_t) attr_kind(a->k, a->n0, (size_t) (a->n1 - a->n0));
         if (UNLIKELY(a->cls & C_LT) && has_noscript_end(a->v0, (size_t) (a->v1 - a->v0))) raw = 1;
+        if (a->kind == A_XMLNS) {
+            size_t n = (size_t) (a->v1 - a->v0);
+
+            a->drop = id == E_svg && (tf & FLICK_F_SVG_XMLNS)
+                      && (a->n1 - a->n0 == 5 ? n == 26 && !memcmp(a->v0, "http://www.w3.org/2000/svg", 26)
+                                             : n == 28 && !memcmp(a->v0, "http://www.w3.org/1999/xlink", 28));
+        }
         if (foreign || !a->has_val) continue;
         if (a->kind == A_TYPE) {
             const uint8_t *v0 = a->v0, *v1 = a->v1;
@@ -2640,7 +3019,7 @@ start_tag(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po)
         goto effects;
     }
 
-    if ((tf & FLICK_F_SORT_ATTRS) && !tight && !foreign && nat > 1) {
+    if ((tf & FLICK_F_SORT_ATTRS) && !tight && (!foreign || svg) && nat > 1) {
         unsigned j;
 
         for (i = 1; i < nat; i++) {
@@ -2656,7 +3035,7 @@ start_tag(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po)
     o = lower ? put_lower(o, name, nlen, key) : put(o, name, nlen, end);
 
     {
-        int need_sp = 1, last_unq = 0;
+        int need_sp = 1;
 
         for (i = 0; i < nat; i++) {
             attr_t        *a = &at[order[i]];
@@ -2706,8 +3085,24 @@ start_tag(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po)
                 }
             }
 
-            if (!foreign && vlen) {
+            if ((!foreign || svg) && vlen) {
                 switch (a->kind) {
+                case A_D: case A_POINTS:
+                    if ((tf & FLICK_F_SVG_PATH) && !moved
+                        && (a->kind == A_D ? svg == SVG_PATH : svg > SVG_PATH && svg <= SVG_POLYLINE))
+                    {
+                        size_t vl = svg_numbers(v, vlen, o + 2, a->kind == A_POINTS, quote ? ' ' : ',');
+
+                        /* Pages often carry their icons a second time, in a script
+                           or as JSON. A path that hardly shrinks is worth more as
+                           an exact copy: 500 bytes on the corpus, after brotli. */
+                        if (vl && vl + vlen / 50 < vlen) {
+                            v = o + 2;
+                            vlen = vl;
+                            moved = stale = 1;
+                        }
+                    }
+                    break;
                 case A_CLASS:
                     if ((cls & C_WS) && (tf & (FLICK_F_ATTR_CLASS | FLICK_F_SORT_CLASS))) {
                         size_t vl = vlen;
@@ -2800,12 +3195,29 @@ start_tag(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po)
         o = t0;
         memcpy(o, p, (size_t) (q - p));
         o += q - p;
+    } else if (svg && svg < SVG_SVG && !self_close && (tf & FLICK_F_SVG_CLOSE)) {
+        /* the '>' waits: with the end tag right behind it, "/>" says it all */
+        o--;
+        s->half = (uint8_t) (1 + last_unq);
+        s->half_len = (uint8_t) nlen;
+        memcpy(s->half_name, name, nlen);
     }
 
 effects:
     start_effects(s, id, fl,
                   name_key(id, key),
                   self_close, stype, css_ok);
+
+    if (foreign) {
+        if (overflow) s->svg_ok = 0;
+        if (svg && svg <= SVG_SVG) s->at_boundary = 1;
+        if (svg && !self_close) svg_push(s, svg);
+    } else if (id == E_svg && !self_close) {
+        s->svg_ok = !overflow;
+        s->nsvg = 0;
+        svg_push(s, SVG_SVG);
+        if (!overflow) s->at_boundary = 1;
+    }
 
     if (!foreign) {
         /* optional start tags without attributes wait for the next token */
@@ -2877,7 +3289,7 @@ end_tag(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po)
     uint8_t       *o = *po;
     size_t         nlen;
     int            id, matched, top, wait;
-    unsigned       fl;
+    unsigned       fl, inner;
 
     while (q < end && !(T[*q] & T_NAMEEND)) q++;
     if (UNLIKELY(q == end)) { s->fs = F_TAGNAME; return NULL; }
@@ -2895,16 +3307,29 @@ end_tag(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po)
         memcpy(o, p, (size_t) (e - p));
         o += e - p;
         end_effects(s, id, fl, name_key(id, key));
+        s->svg_ok = 0;
         *po = o;
         return e;
     }
 
     if (UNLIKELY(s->foreign_depth)) {
-        o = resolve(s, K_END, 0, 0, o);
-        *o++ = '<'; *o++ = '/';
-        o = put(o, name, nlen, end);
+        int svg = svg_tag(s, key, 1), shape = svg && svg <= SVG_SVG, half = 0;
+
+        if (s->half && !s->ws_pending && (s->f & FLICK_F_SVG_CLOSE) && s->half_len == nlen && !memcmp(s->half_name, name, nlen)) {
+            half = s->half;
+            s->half = 0;
+        }
+        o = resolve(s, K_END, 0, shape ? EF_BLOCK : 0, o);
+        if (half) {
+            if (half == 2) *o++ = ' ';
+            *o++ = '/';
+        } else {
+            *o++ = '<'; *o++ = '/';
+            o = put(o, name, nlen, end);
+        }
         *o++ = '>';
         end_effects(s, id, fl, 0);
+        s->at_boundary = shape && s->foreign_depth;
         *po = o;
         return e;
     }
@@ -2915,7 +3340,9 @@ end_tag(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po)
            && ((s->f & FLICK_F_LOWERCASE) || !memcmp(name, EL[id].name, nlen));
     s->pend_next = wait && s->wsmode == FLICK_WS_AGGRESSIVE
                    && !s->held_end && !s->held_start;
-    o = resolve(s, K_END, id, fl, o);
+    /* the content of a button is a box of its own */
+    inner = top && id == E_button ? EF_BLOCK : fl & EF_BLOCK;
+    o = resolve(s, K_END, id, fl | inner, o);
     matched = end_pop(s, id, fl, name_key(id, key));
 
     if (UNLIKELY(!(s->f & FLICK_F_TAG_MASK))) {
@@ -2947,7 +3374,7 @@ end_tag(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po)
     {
         o = pend_settle(s, (top && (fl & (EF_LPOP | EF_ORD))) ? id : 0, o);
         /* whitespace that stood before a dropped tag now stands before this one */
-        if (s->settle_ws && !(fl & EF_BLOCK)) *o++ = s->settle_ws;
+        if (s->settle_ws && !inner) *o++ = s->settle_ws;
     }
 
     if (!s->no_hold && (fl & EF_OMIT) && (s->f & FLICK_F_END_TAGS) && !s->stack_broken
@@ -3009,6 +3436,7 @@ vtag_finish(flick *s, int self_close)
     unsigned fl = EL[id].fl;
 
     s->mode = M_DATA;
+    s->svg_ok = 0;
     if (s->vt_end) {
         end_effects(s, id, fl, s->vt_key);
     } else {
@@ -3025,10 +3453,60 @@ vtag_finish(flick *s, int self_close)
 /* ------------------------------------------------------------------ */
 /* raw text                                                            */
 
+/* the script goes on as a stream, starting with what was collected */
+static uint8_t *
+script_flush(flick *s, uint8_t *o)
+{
+    if (s->raw_kind != R_SCRIPT) return o;
+    s->raw_kind = R_JS;
+    o = js_feed(&s->js, s->script, s->script + s->script_len, o);
+    s->script_len = 0;
+    return o;
+}
+
+/* 0 if it does not fit */
+static int
+script_add(flick *s, const uint8_t *p, size_t n)
+{
+    size_t len = s->script_len + n;
+
+    if (len > s->cfg.max_script) return 0;
+    if (len > s->script_cap) {
+        size_t   cap = len < 2048 ? 4096 : 2 * len;
+        uint8_t *b = realloc(s->script, cap);
+
+        if (!b) return 0;
+        s->script = b;
+        s->script_cap = cap;
+    }
+    memcpy(s->script + s->script_len, p, n);
+    s->script_len = len;
+    return 1;
+}
+
+/* the script is complete */
+static uint8_t *
+script_end(flick *s, uint8_t *o)
+{
+    size_t   n;
+    uint8_t *b = flick_js_rewrite(s->script, s->script_len, s->script_how, &n);
+
+    if (!b) return script_flush(s, o);
+    s->raw_kind = R_JS;
+    s->script_len = 0;
+    o = js_feed(&s->js, b, b + n, o);
+    free(b);
+    return o;
+}
+
 static uint8_t *
 raw_emit(flick *s, const uint8_t *p, const uint8_t *end, uint8_t *o)
 {
     switch (s->raw_kind) {
+    case R_SCRIPT:
+        if (script_add(s, p, (size_t) (end - p))) return o;
+        o = script_flush(s, o);
+        /* fall through */
     case R_JS:
         return js_feed(&s->js, p, end, o);
     case R_CSS:
@@ -3041,7 +3519,7 @@ raw_emit(flick *s, const uint8_t *p, const uint8_t *end, uint8_t *o)
                 size_t n = flick_dsp.copy_until(o, p, (size_t) (end - p), &SET_JSON);
 
                 o += n; p += n;
-                if (n) s->json_esc.prev = o[-1];
+                esc_note(&s->json_esc, o, n);
                 if (p == end) break;
                 c = *p;
             }
@@ -3080,6 +3558,7 @@ raw_emit(flick *s, const uint8_t *p, const uint8_t *end, uint8_t *o)
 static uint8_t *
 raw_finish(flick *s, uint8_t *o)
 {
+    if (s->raw_kind == R_SCRIPT) o = script_end(s, o);
     switch (s->raw_kind) {
     case R_JS: o = js_finish(&s->js, o); break;
     case R_CSS: o = css_finish(&s->css, o, 0); break;
@@ -3169,6 +3648,7 @@ raw_run(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po, int final,
                 if (r == 1) {
                     /* script data escaped: from here on nothing may change */
                     s->raw_esc = 1;
+                    o = script_flush(s, o);
                     if (s->raw_kind == R_JS) o = js_go_verbatim(&s->js, o);
                     else { o = esc_flush(&s->json_esc, o); s->raw_kind = R_VERB; }
                 }
@@ -3408,9 +3888,12 @@ text_ref_tail(const uint8_t *p0, const uint8_t *end)
 static const uint8_t *
 text_run(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po, int final)
 {
-    uint8_t       *o = *po, *o0 = o;
+    uint8_t       *o = *po, *o0;
     const uint8_t *p0 = p;
     unsigned       amp = 0;
+
+    if (UNLIKELY(s->half)) { *o++ = '>'; s->half = 0; }
+    o0 = o;
 
     if (s->wsmode == FLICK_WS_OFF || s->pre_depth) {
         if (NEEDS_RESOLVE(s)) o = resolve(s, ISWS(*p) ? K_WS : K_TEXT, 0, 0, o);
@@ -3570,6 +4053,20 @@ run(flick *s, const uint8_t *buf, size_t len, uint8_t **po, int final)
                             s->cd = 0;
                             break;
                         }
+                    }
+                } else if (s->f & FLICK_F_LOWERCASE) {
+                    size_t i, m = avail - 2 < 7 ? avail - 2 : 7;
+
+                    for (i = 0; i < m && LOW[p[2 + i]] == (uint8_t) "doctype"[i]; i++) ;
+                    if (i == m && m < 7 && !final) goto small;
+                    if (i == 7) {
+                        o = resolve(s, K_COMMENT, 0, 0, o);
+                        s->last_kind = K_COMMENT;
+                        s->mode = M_COPY_GT;
+                        memcpy(o, "<!doctype", 9);
+                        o += 9;
+                        p += 9;
+                        break;
                     }
                 }
                 goto bogus;

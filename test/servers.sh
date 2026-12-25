@@ -9,8 +9,8 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq >/dev/null; apt-get install -y -qq gcc make libpcre2-dev zlib1g-dev curl ca-certificates apache2-dev apache2 >/dev/null 2>&1
 mkdir -p /w/p && cd /w/p && cp -r /src/src /src/tools /src/nginx /src/apache .
 mkdir test && cp /src/test/cli.sh test/
-(gcc -O2 -Wall -Wextra -o /w/flick src/flick.c src/flick_dsp.c src/aarch64/flick_neon.S tools/flickschusterei.c && sh test/cli.sh /w/flick && touch /w/cli.ok
- gcc -O2 -o /w/checkasm src/flick.c src/flick_dsp.c src/aarch64/flick_neon.S tools/checkasm.c; /w/checkasm
+(gcc -O2 -Wall -Wextra -o /w/flick src/flick.c src/flick_js.c src/flick_dsp.c src/aarch64/flick_neon.S tools/flickschusterei.c && sh test/cli.sh /w/flick && touch /w/cli.ok
+ gcc -O2 -o /w/checkasm src/flick.c src/flick_js.c src/flick_dsp.c src/aarch64/flick_neon.S tools/checkasm.c; /w/checkasm
  for f in /src/test/corpus/*.html; do a=$(/w/flick -l max $f | md5sum); b=$(/w/flick -l max --cpu c --chunk 4096 $f | md5sum); [ "$a" = "$b" ] || echo MISMATCH $f; done; echo "linux aarch64 heise: $(/w/flick -l max /src/test/corpus/heise.html | md5sum)") &
 (sh apache/build.sh $(which apxs2 || which apxs) > /w/ap.log 2>&1 && echo "apache built" || tail -5 /w/ap.log) &
 cd /w; curl -fsSL https://nginx.org/download/nginx-1.28.0.tar.gz | tar xz; cd nginx-1.28.0
@@ -25,6 +25,9 @@ http { types { text/html html; } access_log off;
  server { listen 8080; root /w/html; flickschusterei on; flickschusterei_level max; output_buffers 2 16k; }
  server { listen 8083; root /w/html; flickschusterei on; flickschusterei_level standard; flickschusterei_lenient off;
   location / { flickschusterei_level max; } }
+ server { listen 8084; root /w/html; flickschusterei on; flickschusterei_level max;
+  flickschusterei_js off; flickschusterei_attr_js off; }
+ server { listen 8085; root /w/html; flickschusterei on; flickschusterei_level max; flickschusterei_max_script_size 2k; }
  server { listen 8082; root /w/html; flickschusterei on; gzip on; }
  server { listen 8081; root /w/html; } }
 C
@@ -49,10 +52,18 @@ FlickschustereiLevel max
 </VirtualHost>
 <VirtualHost *:8091>
 </VirtualHost>
+Listen 8092
+<VirtualHost *:8092>
+FlickschustereiLevel max
+FlickschustereiFeatures -js -attr_js
+</VirtualHost>
 C
 apache2 -f /w/a.conf || cat /tmp/a.err; sleep 1
 n=0; bad=0
 for f in /w/html/*.html; do b=$(basename $f); r=$(/w/flick -l max $f | md5sum); d=$(/w/flick $f | md5sum); l=$(/w/flick -l max --disable lenient $f | md5sum); n=$((n+1))
+ j=$(/w/flick -l max --disable js,attr-js $f | md5sum); m=$(/w/flick -l max --max-script 2048 $f | md5sum)
+ for u in "http://localhost:8084/$b" "http://localhost:8092/$b"; do [ "$(curl -s $u | md5sum)" = "$j" ] || { echo "DIFF no JavaScript $u"; bad=$((bad+1)); }; done
+ [ "$(curl -s http://localhost:8085/$b | md5sum)" = "$m" ] || { echo "DIFF max script $b"; bad=$((bad+1)); }
  for u in "http://localhost:8080/$b" "http://localhost:8090/$b"; do [ "$(curl -s $u | md5sum)" = "$r" ] || { echo "DIFF $u"; bad=$((bad+1)); }; done
  [ "$(curl -s --compressed http://localhost:8082/$b | md5sum)" = "$d" ] || { echo "DIFF gzip $b"; bad=$((bad+1)); }
  [ "$(curl -s http://localhost:8091/$b | md5sum)" = "$d" ] || { echo "DIFF Apache default $b"; bad=$((bad+1)); }

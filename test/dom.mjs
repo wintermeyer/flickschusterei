@@ -3,6 +3,7 @@
 import { parse } from 'parse5';
 import * as acorn from 'acorn';
 import * as csstree from 'css-tree';
+import { scriptForm } from './scope.mjs';
 
 const BOOL = new Set(('allowfullscreen async autofocus autoplay checked controls default defer ' +
   'disabled formnovalidate hidden inert ismap itemscope loop multiple muted nomodule novalidate ' +
@@ -27,21 +28,13 @@ function memo(f) {
   };
 }
 
-// "\u002F" and "/" are the same string, only its spelling in the source differs.
-// So do {"a":1} and {a:1}.
-function strip(k, v) {
-  const spelling = k === 'raw' && this.type === 'Literal' && typeof this.value === 'string';
-  if (k === 'key' && !this.computed && v && (v.type === 'Identifier' || v.type === 'Literal')) return String(v.name ?? v.value);
-  if (k === 'directive') return v?.replace(/\\u002f/gi, '/');
-  return k === 'start' || k === 'end' || spelling ? undefined : v;
-}
-
 export const jsCanon = memo((src, module) => {
   for (const sourceType of module ? ['module'] : ['script', 'module']) {
+    let ast;
     try {
-      return 'ast:' + JSON.stringify(acorn.parse(src, { ecmaVersion: 'latest', sourceType,
-        allowReturnOutsideFunction: true, allowHashBang: true }), strip);
-    } catch { /* next */ }
+      ast = acorn.parse(src, { ecmaVersion: 'latest', sourceType, ranges: true, allowReturnOutsideFunction: true, allowHashBang: true });
+    } catch { continue; }
+    return 'ast:' + scriptForm(ast, sourceType === 'module');
   }
   try {
     const out = [];
@@ -77,6 +70,47 @@ export const cssCanon = memo((src) => {
   return out.join('\u0001');
 });
 
+// Path data as a flat list: every command spelled out, every number a number.
+const PATH_ARGS = { m: 2, l: 2, h: 1, v: 1, c: 6, s: 4, q: 4, t: 2, a: 7, z: 0 };
+export function pathCanon(d) {
+  const out = [];
+  const re = /[\s,]*(?:([a-z])|([+-]?(?:\d+\.\d+|\.\d+|\d+)))/giy;
+  const flag = /[\s,]*([01])/y;
+  let cmd = null, args = [], pos = 0;
+  const next = (r) => {
+    r.lastIndex = pos;
+    const m = r.exec(d);
+    if (m) pos = r.lastIndex;
+    return m;
+  };
+  for (;;) {
+    if (cmd && cmd.toLowerCase() === 'a' && (args.length === 3 || args.length === 4)) {
+      const m = next(flag);
+      if (!m) return 'raw:' + d;
+      args.push(m[1]);
+      continue;
+    }
+    const m = next(re);
+    if (!m) break;
+    if (m[1]) {
+      if (args.length || !(m[1].toLowerCase() in PATH_ARGS)) return 'raw:' + d;
+      cmd = m[1];
+      if (cmd === 'z' || cmd === 'Z') out.push(cmd);
+      continue;
+    }
+    if (!cmd || cmd === 'z' || cmd === 'Z') return 'raw:' + d;
+    args.push(Number(m[2]) + 0);
+    if (args.length === PATH_ARGS[cmd.toLowerCase()]) {
+      out.push(cmd + args.join(' '));
+      args = [];
+      cmd = cmd === 'M' ? 'L' : cmd === 'm' ? 'l' : cmd;
+    }
+  }
+  return args.length || d.slice(pos).trim() ? 'raw:' + d : out.join(';');
+}
+
+const SVG = 'http://www.w3.org/2000/svg';
+
 function attrs(node) {
   const tag = node.tagName;
   const out = {};
@@ -85,7 +119,11 @@ function attrs(node) {
     if (name in out) continue;
     let v = a.value;
     const lv = v.trim().toLowerCase();
-    if (name === 'class') v = v.split(WS).filter(Boolean).sort().join(' ');
+    // the parser puts an inline <svg> into its namespace with or without these
+    if (tag === 'svg' && (name === 'xmlns' ? v === SVG : name === 'xmlns:xlink' && v === 'http://www.w3.org/1999/xlink')) continue;
+    if (node.namespaceURI === SVG && tag === 'path' && name === 'd') v = pathCanon(v);
+    else if (node.namespaceURI === SVG && name === 'points') v = pathCanon('M' + v);
+    else if (name === 'class') v = v.split(WS).filter(Boolean).sort().join(' ');
     else if (name === 'style') v = cssCanon(v);
     else if (/^on./.test(name) && name !== 'open') v = jsCanon(v, false);
     else if (BOOL.has(name) && lv === name) v = '';
@@ -115,7 +153,7 @@ export function canon(html, mode, scripting = false) {
       text = null;
       if (tag === 'script') {
         const ty = (node.attrs.find((a) => a.name === 'type')?.value ?? '').trim().toLowerCase();
-        if (JS_TYPES.has(ty)) { t = jsCanon(t, ty === 'module'); if (/^ast:\{"type":"Program","body":\[\],/.test(t)) t = ''; }
+        if (JS_TYPES.has(ty)) { t = jsCanon(t, ty === 'module'); if (/^ast:\{"type":"Program","body":\[\][,}]/.test(t)) t = ''; }
         else if (JSON_TYPES.has(ty)) { try { t = JSON.stringify(JSON.parse(t)); } catch { /* keep */ } }
       } else if (tag === 'style') {
         const ty = (node.attrs.find((a) => a.name === 'type')?.value ?? '').trim().toLowerCase();

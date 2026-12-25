@@ -158,10 +158,11 @@ main(int argc, char **argv)
 
         flick_cfg_default(&cfg);
         flick_cfg_level(&cfg, rnd() % 4 ? FLICK_LEVEL_MAX : rnd() % 4);
-        if (rnd() % 3 == 0) cfg.flags = rnd() & 0x7fffff;
+        if (rnd() % 3 == 0) cfg.flags = rnd() & 0x1fffffff;
         if (rnd() % 3 == 0) cfg.whitespace = (uint8_t) (rnd() % 3);
         if (rnd() % 3 == 0) cfg.comments = (uint8_t) (rnd() % 3);
         if (rnd() % 8 == 0) cfg.max_tag = 256 + rnd() % 64;
+        if (rnd() % 4 == 0) cfg.max_script = rnd() % 1024;
 
         n1 = minify(&cfg, buf, len, 0, o1);
         n2 = minify(&cfg, buf, len, 1, o2);

@@ -32,6 +32,7 @@ typedef struct {
     ngx_uint_t                 whitespace;
     ngx_uint_t                 comments;
     size_t                     max_tag;
+    size_t                     max_script;
     ngx_flag_t                 feat[FLICKSCHUSTEREI_NFEAT];
     ngx_array_t               *keep;        /* of ngx_str_t */
     ngx_http_complex_value_t  *bypass;
@@ -136,6 +137,13 @@ static ngx_command_t  ngx_http_flickschusterei_commands[] = {
       ngx_conf_set_size_slot,
       NGX_HTTP_LOC_CONF_OFFSET,
       offsetof(ngx_http_flickschusterei_conf_t, max_tag),
+      NULL },
+
+    { ngx_string("flickschusterei_max_script_size"),
+      FLICKSCHUSTEREI_CTX|NGX_CONF_TAKE1,
+      ngx_conf_set_size_slot,
+      NGX_HTTP_LOC_CONF_OFFSET,
+      offsetof(ngx_http_flickschusterei_conf_t, max_script),
       NULL },
 
     { ngx_string("flickschusterei_bypass"),
@@ -545,6 +553,7 @@ ngx_http_flickschusterei_create_conf(ngx_conf_t *cf)
     conf->whitespace = NGX_CONF_UNSET_UINT;
     conf->comments = NGX_CONF_UNSET_UINT;
     conf->max_tag = NGX_CONF_UNSET_SIZE;
+    conf->max_script = NGX_CONF_UNSET_SIZE;
 
     for (i = 0; i < FLICKSCHUSTEREI_NFEAT; i++) {
         conf->feat[i] = NGX_CONF_UNSET;
@@ -566,6 +575,7 @@ ngx_http_flickschusterei_merge_conf(ngx_conf_t *cf, void *parent, void *child)
     ngx_conf_merge_value(conf->enable, prev->enable, 0);
     ngx_conf_merge_uint_value(conf->level, prev->level, FLICK_LEVEL_SAFE);
     ngx_conf_merge_size_value(conf->max_tag, prev->max_tag, 256 * 1024);
+    ngx_conf_merge_size_value(conf->max_script, prev->max_script, 1024 * 1024);
 
     if (conf->keep == NULL) {
         conf->keep = prev->keep;
@@ -607,6 +617,7 @@ ngx_http_flickschusterei_merge_conf(ngx_conf_t *cf, void *parent, void *child)
     }
 
     conf->cfg.max_tag = (uint32_t) ngx_min(conf->max_tag, 0x7fffffff);
+    conf->cfg.max_script = (uint32_t) ngx_min(conf->max_script, 0x7fffffff);
 
     for (i = 0; i < FLICKSCHUSTEREI_NFEAT; i++) {
         if (conf->feat[i] == NGX_CONF_UNSET) {

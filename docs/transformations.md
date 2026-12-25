@@ -2,7 +2,8 @@
 
 Every step below takes bytes away and leaves the DOM as it was. This file says
 which rule of the HTML parser each step leans on, where the code is, and what
-guards it. The rules are quoted from the
+guards it. Two features go further and change scripts, not markup: `js_rename` and
+`js_syntax` keep what a script does, not its text. The rules are quoted from the
 [HTML Standard, parsing chapter](https://html.spec.whatwg.org/multipage/parsing.html)
 (read on 2026-12-24) and were checked against Blink, Chrome's engine, in
 `third_party/blink/renderer/core/html/parser/` on the `main` branch of the same
@@ -12,7 +13,8 @@ Chrome holds for Firefox and Safari.
 Two kinds of steps exist:
 
 - **Conforming.** The output is valid HTML. Everything except `lenient`; level
-  `standard` has all of these but `js_rewrite` and `aggressive` whitespace.
+  `standard` has all of these but the `js_` and `svg_` features and `aggressive`
+  whitespace.
 - **Lenient.** The output contains parse errors that the standard tells every
   parser how to recover from. A validator complains, a browser builds the same
   tree. Feature `lenient`, on at level `max`.
@@ -29,6 +31,13 @@ Two kinds of steps exist:
 | `&amp;` `&gt;` and quotes decoded | `entities` | see below |
 | `{"a":1}` becomes `{a:1}`, `\u002F` becomes `/` | `js_rewrite` | see below; level `max` |
 | CSS, JavaScript, JSON without comments and spare whitespace | `css`, `js`, `json` | their own token rules; nothing is renamed |
+| `'it\'s'` becomes `"it's"` | `js_quotes` | same string value; level `max` |
+| Local variables renamed | `js_rename` | see below; level `max` |
+| `if(a){b()}` becomes `if(a)b()`, `true` becomes `!0` | `js_syntax` | see below; level `max` |
+| `M 10 , 20 L 30 , 40` becomes `M10 20 30 40` | `svg_path` | see below; level `max` |
+| `<path></path>` becomes `<path/>` | `svg_close` | "self-closing flag" in foreign content; level `max` |
+| `xmlns` on `<svg>` dropped | `svg_xmlns` | the parser sets the namespace itself; level `max` |
+| `class` first, `alt content href id src srcset title` last, the rest by name | `sort_attrs` | order means nothing; 1,988 bytes after Brotli on the corpus against the alphabet alone |
 
 ### `entities`
 
@@ -84,8 +93,8 @@ when the lexer decides whether a slash starts a regular expression.
 
 `\u002F` in a string is a slash. Serializers write it so that the data they embed
 cannot contain `</script>`, but use it for every slash. It becomes `/`, in JavaScript
-and in JSON, unless a `<` or a `t` stands before it: `</script\u002F` and
-`</noscript\u002F` would turn into end tags. Template literals keep it: a tag
+and in JSON, unless a `<` or `pt` stands before it: `</script\u002F` would
+turn into an end tag. Template literals keep it: a tag
 function can see how they were written. nytimes.com has 16,503 of them.
 Code: `esc_run()`, feature `js_rewrite`.
 
@@ -100,6 +109,38 @@ after `=`, `(`, `[`, `,`, `?`, `&`, `|` or `return` on the same line, or after a
 its strings stay. So do all keys of a script that starts with `{` or `[`: that
 is data for `JSON.parse()` whose type was forgotten. `application/json` is never
 touched. Code: `js_open()`, `JS_KEY`.
+
+### Renaming local variables: `js_rename`
+
+`src/flick_js.c` reads the whole script with a parser for ECMAScript, notes every
+scope, and gives local variables the shortest name that is free in their scope and
+in all scopes that use them. These keep their names:
+
+- everything that is visible outside: globals, imports, exports, properties, labels;
+- `arguments`, `undefined`, `require`, `exports`, `module` and names that start with
+  `$`, which some code reads out of the source of a function;
+- functions declared inside a block, and names shared by a parameter or `catch`
+  and a `var`, where the scope depends on old rules.
+
+A script stays as it is if it has `eval`, `with`, an HTML comment or an escaped name, if
+it nests deeper than 256 levels, or if the parser does not understand it. A script
+with a syntax error keeps the error.
+
+### Shorter statements: `js_syntax`
+
+The same parser removes braces around a single statement (not where an `else` would
+change sides, nor around a declaration), brackets around whole values, trailing
+commas, empty statements and the name of a function expression that nobody uses. It
+joins neighbouring declarations (`var a;var b` to `var a,b`) and writes `!0`, `!1`,
+`void 0`, `5e3` and `.5`. `undefined` is only replaced where it is the global one and
+its value is read.
+
+### SVG paths: `svg_path`
+
+In `d` and `points` separators go where the next number cannot be read as part of the
+last one, and a repeated command letter goes. The numbers stay as they are, and arc
+flags keep their separators. A path that would shrink by less than 2 % stays: pages
+often carry the same icon a second time in a script, and Brotli needs an exact copy.
 
 ### `</p>` without a `<p>`
 
@@ -194,15 +235,16 @@ to write.
 
 | Idea | Why not |
 |---|---|
+| `\u003C` to `<` in strings | 682 bytes after Brotli on 31 pages; it is what keeps a string from becoming a tag |
+| No renaming in scripts that are minified already | better on one page, worse on another, nothing in total |
+| Quotes around font names, `<meta charset>` for `http-equiv` | no gain after Brotli |
+| Base64 images to text | 140 bytes, on one page |
 | `<!doctypehtml>` | valid recovery, saves 1 byte per page |
 | Closing `}` at the end of a style sheet | CSS closes open blocks at end of input; about 120 bytes on 9 MB |
 | `0.5` to `.5` in CSS | same number token; about 200 bytes on 9 MB |
 | `&amp;` in text | needs lookahead across chunks for about 840 bytes on 9 MB |
-| Renaming local variables | needs the scopes of the whole script, so it cannot stream, and `eval` or `with` break it; tdewolff/minify gains 911 bytes on nytimes.com with it |
-| `true` to `!0`, `undefined` to `void 0`, `0.5` to `.5`, `'a'` to `"a"` | 78, 10, 1 and 144 bytes after gzip on 31 pages; `undefined` can be shadowed, and `true` can be a name |
-| `\u003C` and `\u003E` to `<` and `>` in strings | 182 and 184 bytes after gzip on 31 pages, for new ways to form a tag |
 | Dropping `class=""`, as minify-html does | removes an attribute, so `[class]` selectors and scripts can tell |
-| Shortening old doctypes to `<!DOCTYPE html>` | `document.doctype.publicId` changes, and transitional doctypes select limited-quirks mode |
+| Shortening old doctypes to `<!doctype html>` | `document.doctype.publicId` changes, and transitional doctypes select limited-quirks mode |
 | `&nbsp;` as a raw character | only right if the response is UTF-8, which the filter cannot know |
 
 The byte counts are regex estimates over the minified test corpus, taken when it
@@ -218,12 +260,15 @@ had 30 pages (9,923,494 bytes); those for JavaScript were counted on all 31.
 
 ## How it is tested
 
-- `make test`: 166 hand-written cases, and 31 real pages in five
+- `make test`: 230 hand-written cases, and 31 real pages in five
   configurations. Input and output are parsed with parse5 and the trees
   compared. A second pass over the output must change nothing.
 - `make soup`: random strings of tags, text, comments and references,
   compared as DOM, and of CSS and JavaScript tokens, compared as tokens and AST. Rules 3 and 7 came out of the page tests: the first
   version dropped `</div>` inside a dropped `</footer>` and broke two pages.
+- `test/scripts.mjs`: real scripts and random programs before and after
+  `js_rename` and `js_syntax`, compared as syntax trees with numbered variables
+  (acorn, eslint-scope). `test/test262.mjs` runs the ECMAScript conformance tests.
 - `make fuzz`: mutated pages; output must not depend on chunking, never grow,
   never exceed `flick_bound()`, and be the same from C and assembler kernels.
 

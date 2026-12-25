@@ -18,6 +18,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -38,6 +39,7 @@ static struct {
     flick_cfg   cfg;
     const char *output;    /* -o */
     const char *suffix;    /* of the backup, with -i */
+    const char *compressor;
     size_t      chunk;
     int         in_place, recursive, dry_run, verbose;
 } opt;
@@ -102,11 +104,18 @@ help(void)
         "  -w, --whitespace=MODE    off, collapse or aggressive\n"
         "  -c, --comments=MODE      keep, safe or all\n"
         "      --keep-comment=TEXT  keep comments that start with TEXT\n"
-        "      --enable=FEATURE     switch a feature on\n"
-        "      --disable=FEATURE    switch a feature off\n"
-        "      --max-tag=BYTES      leave longer tags alone (default 262144)\n\n"
+        "      --enable=FEATURE,... switch features on\n"
+        "      --disable=FEATURE,...\n"
+        "                           switch features off; js,attr-js leaves all\n"
+        "                           JavaScript alone\n"
+        "      --max-tag=BYTES      leave longer tags alone (default 262144)\n"
+        "      --max-script=BYTES   neither rename in nor rewrite longer scripts\n"
+        "                           (default 1048576)\n"
+        "      --compressor=COMMAND compress both versions, like 'brotli -c', and give\n"
+        "                           out the original if the result comes out larger\n\n"
         "Features. Max has all but sort-class, keep-newlines and keep-bang-comments,\n"
-        "standard all of these but lenient and js-rewrite, safe only control-comments:\n ", stdout);
+        "standard all of these but lenient, js-rewrite, js-quotes, js-rename, js-syntax\n"
+        "and svg-*, safe only control-comments:\n ", stdout);
     for (i = 0; i < NFEATURES; i++) {
         size_t n = strlen(FEATURES[i].name) + 1;
 
@@ -127,13 +136,19 @@ help(void)
 static uint32_t
 feature(const char *name)
 {
-    size_t i, k;
+    uint32_t flags = 0;
+    size_t   i, k;
 
+again:
     for (i = 0; i < NFEATURES; i++) {
         const char *f = FEATURES[i].name;
 
         for (k = 0; f[k] && name[k] == (f[k] == '_' ? '-' : f[k]); k++) { }
-        if (!f[k] && !name[k]) return FEATURES[i].flag;
+        if (f[k] || (name[k] && name[k] != ',')) continue;
+        flags |= FEATURES[i].flag;
+        if (!name[k]) return flags;
+        name += k + 1;
+        goto again;
     }
     bad_usage("unknown feature '%s'", name);
     return 0;
@@ -396,9 +411,77 @@ enter(const char *file, size_t root)
     return p;
 }
 
+/* what --compressor makes of a file, in bytes; 0 if it fails */
+static size_t
+compressed(int fd)
+{
+    char    buf[4096];
+    size_t  n = 0;
+    ssize_t r;
+    int     p[2], status = -1;
+    pid_t   pid;
+
+    if (lseek(fd, 0, SEEK_SET) || pipe(p)) return 0;
+    pid = fork();
+    if (!pid) {
+        if (dup2(fd, STDIN_FILENO) >= 0 && dup2(p[1], STDOUT_FILENO) >= 0) {
+            close(p[0]);
+            close(p[1]);
+            execl("/bin/sh", "sh", "-c", opt.compressor, (char *) NULL);
+        }
+        _exit(127);
+    }
+    close(p[1]);
+    while ((r = read(p[0], buf, sizeof(buf))) > 0 || (r < 0 && errno == EINTR))
+        if (r > 0) n += (size_t) r;
+    close(p[0]);
+    if (pid < 0) return 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) ;
+    return status ? 0 : n;
+}
+
+/*
+ * Fewer bytes can compress to more, by chance. With --compressor both versions
+ * are tried, and if the original wins, everything is switched off for this
+ * file. *fd becomes a file that can be read again. Returns 0 after an error.
+ */
+static int
+choose(int *fd, const char *name)
+{
+    FILE       *in = NULL, *out = tmpfile();
+    struct stat st;
+    sizes       z;
+    int         ok = 0;
+    size_t      before, after;
+
+    if (out && (fstat(*fd, &st) || !S_ISREG(st.st_mode))) {
+        flick_cfg cfg = opt.cfg;
+
+        in = tmpfile();
+        flick_cfg_level(&opt.cfg, FLICK_LEVEL_NONE);
+        if (in && stream(*fd, name, in, "temporary file", &z)) *fd = dup(fileno(in));
+        else *fd = -1;
+        opt.cfg = cfg;
+    }
+    if (!out || *fd < 0) {
+        complain("%s: cannot make a temporary copy", name);
+    } else if (!lseek(*fd, 0, SEEK_SET) && stream(*fd, name, out, "temporary file", &z)) {
+        before = z.in ? compressed(*fd) : 1;
+        after = z.in ? compressed(fileno(out)) : 1;
+        ok = before && after;
+        if (ok && after > before) flick_cfg_level(&opt.cfg, FLICK_LEVEL_NONE);
+        if (!ok) complain("'%s' failed", opt.compressor);
+    }
+    if (out) fclose(out);
+    if (in) fclose(in);
+    if (*fd >= 0) lseek(*fd, 0, SEEK_SET);
+    return ok;
+}
+
 static int
 process(const char *file, const char *target, int walked, sizes *z)
 {
+    flick_cfg   cfg = opt.cfg;
     int         is_stdin = !strcmp(file, "-"), fd, ok;
     const char *name = is_stdin ? "standard input" : file;
     struct stat st;
@@ -411,6 +494,8 @@ process(const char *file, const char *target, int walked, sizes *z)
     } else if (opt.in_place && !S_ISREG(st.st_mode)) {
         complain("%s: not a regular file", name);
         ok = 0;
+    } else if (opt.compressor && !choose(&fd, name)) {
+        ok = 0;
     } else if (opt.dry_run) {
         ok = stream(fd, name, NULL, NULL, z);
     } else if (opt.in_place || opt.output) {
@@ -418,7 +503,8 @@ process(const char *file, const char *target, int walked, sizes *z)
     } else {
         ok = stream(fd, name, stdout, "standard output", z);
     }
-    if (!is_stdin) close(fd);
+    opt.cfg = cfg;
+    if (fd > STDIN_FILENO) close(fd);
     if (ok && opt.verbose) report(name, *z);
     return ok;
 }
@@ -553,7 +639,7 @@ main(int argc, char **argv)
     static const char *const levels[] = { "none", "safe", "standard", "max", NULL };
     static const char *const ws[] = { "off", "collapse", "aggressive", NULL };
     static const char *const comments[] = { "keep", "safe", "all", NULL };
-    enum { O_KEEP = 256, O_ENABLE, O_DISABLE, O_MAXTAG, O_CHUNK, O_BENCH, O_CPU, O_CPUS };
+    enum { O_KEEP = 256, O_ENABLE, O_DISABLE, O_MAXTAG, O_MAXSCRIPT, O_COMPRESSOR, O_CHUNK, O_BENCH, O_CPU, O_CPUS };
     static const struct option longopts[] = {
         { "in-place", optional_argument, NULL, 'i' }, { "output", required_argument, NULL, 'o' },
         { "recursive", no_argument, NULL, 'r' }, { "dry-run", no_argument, NULL, 'n' },
@@ -562,6 +648,8 @@ main(int argc, char **argv)
         { "comments", required_argument, NULL, 'c' }, { "keep-comment", required_argument, NULL, O_KEEP },
         { "enable", required_argument, NULL, O_ENABLE }, { "disable", required_argument, NULL, O_DISABLE },
         { "level", required_argument, NULL, 'l' }, { "max-tag", required_argument, NULL, O_MAXTAG },
+        { "max-script", required_argument, NULL, O_MAXSCRIPT },
+        { "compressor", required_argument, NULL, O_COMPRESSOR },
         { "chunk", required_argument, NULL, O_CHUNK }, { "bench", required_argument, NULL, O_BENCH },
         { "cpu", required_argument, NULL, O_CPU }, { "cpus", no_argument, NULL, O_CPUS },
         { NULL, 0, NULL, 0 }
@@ -600,6 +688,8 @@ main(int argc, char **argv)
         case O_ENABLE: on |= feature(optarg); off &= ~on; break;
         case O_DISABLE: off |= feature(optarg); on &= ~off; break;
         case O_MAXTAG: opt.cfg.max_tag = number(optarg); break;
+        case O_MAXSCRIPT: opt.cfg.max_script = number(optarg); break;
+        case O_COMPRESSOR: opt.compressor = optarg; break;
         case O_CHUNK: opt.chunk = number(optarg); break;
         case O_BENCH: rounds = number(optarg); break;
         case O_CPU: use_cpu(optarg); break;

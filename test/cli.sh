@@ -80,6 +80,15 @@ if [ "$(id -u)" != 0 ]; then
   ok "read-only directory" status 1 "$BIN" $L -i ro/f.html
   chmod 755 ro
 fi
+# W is a "compressor" that likes quotes
+page q.html
+ok "--compressor, original larger" is "$("$BIN" $L --compressor=cat q.html)" "$MIN"
+W='x=$(cat); case $x in *\"*) echo 1;; *) echo 22;; esac'
+ok "--compressor from a pipe" is "$("$BIN" $L --compressor="$W" <q.html)" "$(cat q.html)"
+cp q.html q2.html; touch -t 202001010000 q2.html; "$BIN" $L -i --compressor="$W" q2.html e.html
+ok "--compressor leaves the file alone" [ -z "$(find q2.html -newer q.html)" ]
+ok "and the next one is minified again" is "$("$BIN" $L --compressor=cat e.html)" "$MIN"
+ok "--compressor fails" status 1 "$BIN" $L --compressor=false q.html
 ok "unknown option" status 2 "$BIN" $L --nope
 ok "safe is the default" is "$("$BIN" d.html)" "$("$BIN" -l safe d.html)"
 page p.html; ok "safe leaves tags alone" is "$("$BIN" p.html)" '<p class="a">x</p> <p>y</p> '

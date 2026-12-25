@@ -6,10 +6,11 @@ ngx_module_name=ngx_http_flickschusterei_filter_module
 # architecture, and -DFLICK_NO_ASM (via --with-cc-opt) leaves plain C.
 ngx_module_srcs="$ngx_addon_dir/ngx_http_flickschusterei_filter_module.c \
                  $ngx_addon_dir/../src/flick.c \
+                 $ngx_addon_dir/../src/flick_js.c \
                  $ngx_addon_dir/../src/flick_dsp.c \
                  $ngx_addon_dir/../src/aarch64/flick_neon.S \
                  $ngx_addon_dir/../src/x86/flick_x86.S"
-ngx_module_deps="$ngx_addon_dir/../src/flick.h $ngx_addon_dir/../src/flick_dsp.h"
+ngx_module_deps="$ngx_addon_dir/../src/flick.h $ngx_addon_dir/../src/flick_js.h $ngx_addon_dir/../src/flick_dsp.h"
 ngx_module_incs="$ngx_addon_dir/../src"
 ngx_module_libs=
 

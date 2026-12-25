@@ -2,8 +2,8 @@ CC      ?= cc
 CFLAGS  ?= -O2
 PREFIX  ?= /usr/local
 MANDIR  ?= $(PREFIX)/share/man
-SRC     = src/flick.c src/flick_dsp.c src/aarch64/flick_neon.S src/x86/flick_x86.S
-HDR     = src/flick.h src/flick_dsp.h
+SRC     = src/flick.c src/flick_js.c src/flick_dsp.c src/aarch64/flick_neon.S src/x86/flick_x86.S
+HDR     = src/flick.h src/flick_js.h src/flick_dsp.h
 WARN    = -std=c99 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion
 
 all: build/flickschusterei
@@ -18,7 +18,7 @@ build/flickschusterei-asan: $(SRC) $(HDR) tools/flickschusterei.c
 
 test: build/flickschusterei build/flickschusterei-asan checkasm
 	sh test/cli.sh
-	cd test && npm install --silent && node run.mjs
+	cd test && npm install --silent && node run.mjs && node switches.mjs
 
 build/fuzz: $(SRC) $(HDR) tools/fuzz.c
 	@mkdir -p build
@@ -48,7 +48,8 @@ soup: build/flickschusterei
 	  node soup.mjs 5000 $${SEED:-1} & a=$$!; \
 	  node soup.mjs 5000 $${SEED:-1}77 & b=$$!; \
 	  node lexsoup.mjs 60000 $${SEED:-1} & c=$$!; \
-	  wait $$a && wait $$b && wait $$c; }
+	  node scripts.mjs 20000 $${SEED:-1} & d=$$!; \
+	  wait $$a && wait $$b && wait $$c && wait $$d; }
 
 # size and speed next to other minifiers
 bench: build/flickschusterei
