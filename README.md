@@ -351,10 +351,38 @@ memory.
 Either way it gives the smallest download on 26 of the 31 pages
 (`node bench/pages.mjs`). On phoenixframework.org and zeit.de another tool is
 up to 9 bytes ahead, on hexdocs.pm and svelte.dev 65, on the Cloudflare page of
-stackoverflow.com 124. html-minifier-terser moves constants to where they are
-used on hexdocs.pm, and tdewolff/minify writes a Base64 image as text on the
-Cloudflare page
-([ideas left out](docs/transformations.md#looked-at-and-left-out)).
+stackoverflow.com 124.
+
+### Where another tool is ahead, and why that stays
+
+A minifier runs on every response, unattended, on pages its author has never
+seen. So Flickschusterei only makes a change when the bytes in front of it
+show that the page stays the same, and leaves a script alone when they do not.
+The other tools go further in three places, and each is a risk they take for
+you:
+
+- **Comments.** They delete all of them. A page rendered by React, Vue or
+  Svelte then no longer hydrates. `comments safe`, the default, keeps the
+  comments that look like markers.
+- **`\u003C` in strings.** They write every one as `<`. If `/script` follows,
+  the script ends right there and the rest of the string becomes markup, which
+  is what the escape was put there to prevent. Flickschusterei writes `<` only
+  where that cannot happen.
+- **Moving code.** html-minifier-terser puts constants and functions where
+  they are used, which is its lead on hexdocs.pm and most of its lead in
+  scripts elsewhere. To do that terser assumes things about the program that
+  it cannot check, and lists them in its README under "Compiler assumptions":
+  among them that `toString()` and `valueOf()` have no side effects and that
+  reading or writing a property has none. A script that breaks one of them
+  behaves differently afterwards, without a warning. `js_rename` and
+  `js_syntax` share a single one with it, that nobody reads the name or the
+  source text of a function, and none of the others.
+
+The 124 bytes on the Cloudflare page come from tdewolff/minify writing a Base64
+image as text. Nothing is known to be wrong with that. It means decoding
+content and writing it again under other escaping rules, for one page of 31,
+and a mistake there is a missing image
+([more ideas left out](docs/transformations.md#looked-at-and-left-out)).
 
 ### What the bolder features add
 

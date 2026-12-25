@@ -244,7 +244,8 @@ to write.
 |---|---|
 | No renaming in scripts that are minified already | better on one page, worse on another, nothing in total |
 | Quotes around font names, `<meta charset>` for `http-equiv` | no gain after Brotli |
-| Base64 images to text | 140 bytes, on one page |
+| Base64 images to text | 124 bytes, on one page; content would be decoded and escaped anew |
+| Constants and functions moved to where they are used | what terser gains by it rests on assumptions about the program that cannot be checked, see the README |
 | `<!doctypehtml>` | valid recovery, saves 1 byte per page |
 | Closing `}` at the end of a style sheet | CSS closes open blocks at end of input; about 120 bytes on 9 MB |
 | `0.5` to `.5` in CSS | same number token; about 200 bytes on 9 MB |
