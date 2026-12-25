@@ -18,6 +18,7 @@
 #include "apr_strings.h"
 #include "apr_tables.h"
 
+#include <stddef.h>
 #include <stdlib.h>
 
 #include "flick.h"
@@ -31,7 +32,7 @@ static const struct {
     const char *name;
     apr_uint32_t bit;
 } features[] = {
-#define X(id, f) { #id, f },
+#define X(id, f, lv) { #id, f },
     FLICK_FEATURES(X)
 #undef X
     { NULL, 0 }
@@ -252,43 +253,31 @@ set_enable(cmd_parms *cmd, void *cv, int on)
     return NULL;
 }
 
-static const char *
-set_level(cmd_parms *cmd, void *cv, const char *v)
-{
-    flickschusterei_conf *c = cv;
-
-    (void) cmd;
-    if (!strcasecmp(v, "safe")) c->level = FLICK_LEVEL_SAFE;
-    else if (!strcasecmp(v, "standard")) c->level = FLICK_LEVEL_STANDARD;
-    else if (!strcasecmp(v, "max")) c->level = FLICK_LEVEL_MAX;
-    else return "FlickschustereiLevel takes safe, standard or max";
-    return NULL;
-}
+/* a directive that takes one of three names */
+typedef struct {
+    size_t at;   /* where the value goes in flickschusterei_conf */
+    struct { const char *name; int v; } is[3];
+} choice;
+#define X(name, v) { #name, v },
+static const choice levels = { offsetof(flickschusterei_conf, level), { FLICK_LEVELS(X) } };
+static const choice whitespace = { offsetof(flickschusterei_conf, whitespace), { FLICK_WS_MODES(X) } };
+static const choice comments = { offsetof(flickschusterei_conf, comments), { FLICK_COMMENT_MODES(X) } };
+#undef X
 
 static const char *
-set_whitespace(cmd_parms *cmd, void *cv, const char *v)
+set_choice(cmd_parms *cmd, void *cv, const char *v)
 {
-    flickschusterei_conf *c = cv;
+    const choice *c = cmd->info;
+    int           i;
 
-    (void) cmd;
-    if (!strcasecmp(v, "off")) c->whitespace = FLICK_WS_OFF;
-    else if (!strcasecmp(v, "collapse")) c->whitespace = FLICK_WS_COLLAPSE;
-    else if (!strcasecmp(v, "aggressive")) c->whitespace = FLICK_WS_AGGRESSIVE;
-    else return "FlickschustereiWhitespace takes off, collapse or aggressive";
-    return NULL;
-}
-
-static const char *
-set_comments(cmd_parms *cmd, void *cv, const char *v)
-{
-    flickschusterei_conf *c = cv;
-
-    (void) cmd;
-    if (!strcasecmp(v, "keep")) c->comments = FLICK_COMMENTS_KEEP;
-    else if (!strcasecmp(v, "safe")) c->comments = FLICK_COMMENTS_SAFE;
-    else if (!strcasecmp(v, "all")) c->comments = FLICK_COMMENTS_ALL;
-    else return "FlickschustereiComments takes keep, safe or all";
-    return NULL;
+    for (i = 0; i < 3; i++) {
+        if (!strcasecmp(v, c->is[i].name)) {
+            *(int *) ((char *) cv + c->at) = c->is[i].v;
+            return NULL;
+        }
+    }
+    return apr_pstrcat(cmd->pool, cmd->cmd->name, " takes ", c->is[0].name, ", ", c->is[1].name, " or ",
+                       c->is[2].name, NULL);
 }
 
 static const char *
@@ -314,7 +303,8 @@ add_keep(cmd_parms *cmd, void *cv, const char *v)
 {
     flickschusterei_conf *c = cv;
 
-    if (!*v || strlen(v) > 32) return "FlickschustereiKeepComment prefixes are 1 to 32 bytes long";
+    if (!*v || strlen(v) > FLICK_KEEP_LEN)
+        return apr_psprintf(cmd->pool, "FlickschustereiKeepComment prefixes are 1 to %d bytes long", FLICK_KEEP_LEN);
     if (!c->keep) c->keep = apr_array_make(cmd->pool, 4, sizeof(const char *));
     if (c->keep->nelts == FLICK_MAX_KEEP) return "too many FlickschustereiKeepComment prefixes";
     APR_ARRAY_PUSH(c->keep, const char *) = v;
@@ -358,11 +348,11 @@ set_max_script(cmd_parms *cmd, void *cv, const char *v)
 static const command_rec commands[] = {
     AP_INIT_FLAG("Flickschusterei", set_enable, NULL, CTX,
                  "On to minify HTML responses"),
-    AP_INIT_TAKE1("FlickschustereiLevel", set_level, NULL, CTX,
+    AP_INIT_TAKE1("FlickschustereiLevel", set_choice, (void *) &levels, CTX,
                   "safe (default), standard or max"),
-    AP_INIT_TAKE1("FlickschustereiWhitespace", set_whitespace, NULL, CTX,
+    AP_INIT_TAKE1("FlickschustereiWhitespace", set_choice, (void *) &whitespace, CTX,
                   "off, collapse or aggressive, instead of what the level says"),
-    AP_INIT_TAKE1("FlickschustereiComments", set_comments, NULL, CTX,
+    AP_INIT_TAKE1("FlickschustereiComments", set_choice, (void *) &comments, CTX,
                   "keep, safe or all, instead of what the level says"),
     AP_INIT_ITERATE("FlickschustereiFeatures", set_feature, NULL, CTX,
                     "+name or -name for each feature to switch"),

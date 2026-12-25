@@ -2,8 +2,10 @@ CC      ?= cc
 CFLAGS  ?= -O2
 PREFIX  ?= /usr/local
 MANDIR  ?= $(PREFIX)/share/man
-SRC     = src/flick.c src/flick_js.c src/flick_dsp.c src/aarch64/flick_neon.S src/x86/flick_x86.S
-HDR     = src/flick.h src/flick_js.h src/flick_dsp.h
+# the assembler files are empty on the CPUs they are not for
+SRC     = $(wildcard src/*.c src/*/*.S)
+HDR     = $(wildcard src/*.h)
+SAN     = -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer
 WARN    = -std=c99 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion
 
 all: build/flickschusterei
@@ -14,7 +16,7 @@ build/flickschusterei: $(SRC) $(HDR) tools/flickschusterei.c
 
 build/flickschusterei-asan: $(SRC) $(HDR) tools/flickschusterei.c
 	@mkdir -p build
-	$(CC) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer $(WARN) -o $@ $(SRC) tools/flickschusterei.c
+	$(CC) $(SAN) $(WARN) -o $@ $(SRC) tools/flickschusterei.c
 
 test: build/flickschusterei build/flickschusterei-asan checkasm
 	sh test/cli.sh
@@ -22,11 +24,11 @@ test: build/flickschusterei build/flickschusterei-asan checkasm
 
 build/fuzz: $(SRC) $(HDR) tools/fuzz.c
 	@mkdir -p build
-	$(CC) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -o $@ $(SRC) tools/fuzz.c
+	$(CC) $(SAN) -o $@ $(SRC) tools/fuzz.c
 
 build/checkasm: $(SRC) $(HDR) tools/checkasm.c
 	@mkdir -p build
-	$(CC) -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -o $@ $(SRC) tools/checkasm.c
+	$(CC) $(SAN) -o $@ $(SRC) tools/checkasm.c
 
 build/checkasm-bench: $(SRC) $(HDR) tools/checkasm.c
 	@mkdir -p build

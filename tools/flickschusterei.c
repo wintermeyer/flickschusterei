@@ -28,8 +28,8 @@
 enum { EX_FILE = 1, EX_ARGS = 2 };
 
 /* on the command line with '-' for '_' */
-static const struct { const char *name; uint32_t flag; } FEATURES[] = {
-#define X(id, f) { #id, f },
+static const struct { const char *name; uint32_t flag; int level; } FEATURES[] = {
+#define X(id, f, lv) { #id, f, lv },
     FLICK_FEATURES(X)
 #undef X
 };
@@ -61,6 +61,14 @@ complain(const char *fmt, ...)
     fputc('\n', stderr);
 }
 
+/* what the system said about a file; 0 */
+static int
+sys_error(const char *name)
+{
+    complain("%s: %s", name, strerror(errno));
+    return 0;
+}
+
 static void
 bad_usage(const char *fmt, const char *arg)
 {
@@ -79,10 +87,12 @@ need(void *p)
 static void
 help(void)
 {
-    const char *c;
-    size_t      i, col = 0;
+    static const char *const label[] = { "  safe:", "  standard, also:", "  max, also:", "  none:" };
+    static const int         level[] = { FLICK_LEVEL_SAFE, FLICK_LEVEL_STANDARD, FLICK_LEVEL_MAX, 0 };
+    const char              *c;
+    size_t                   i, lv;
 
-    fputs(
+    printf(
         "Usage: " PROG " [OPTION]... [FILE]\n"
         "  or:  " PROG " -i [OPTION]... FILE...\n"
         "  or:  " PROG " -ri [OPTION]... DIRECTORY...\n"
@@ -108,23 +118,28 @@ help(void)
         "      --disable=FEATURE,...\n"
         "                           switch features off; js,attr-js leaves all\n"
         "                           JavaScript alone\n"
-        "      --max-tag=BYTES      leave longer tags alone (default 262144)\n"
+        "      --max-tag=BYTES      leave longer tags alone (default %d)\n"
         "      --max-script=BYTES   neither rename in nor rewrite longer scripts\n"
-        "                           (default 1048576)\n"
+        "                           (default %d)\n"
         "      --compressor=COMMAND compress both versions, like 'brotli -c', and give\n"
         "                           out the original if the result comes out larger\n\n"
-        "Features. Max has all but sort-class, keep-newlines and keep-bang-comments,\n"
-        "standard all of these but lenient, js-rewrite, js-quotes, js-rename, js-syntax\n"
-        "and svg-*, safe only control-comments:\n ", stdout);
-    for (i = 0; i < NFEATURES; i++) {
-        size_t n = strlen(FEATURES[i].name) + 1;
+        "Features, under the level that switches them on:\n", FLICK_MAX_TAG, FLICK_MAX_SCRIPT);
+    for (lv = 0; lv < 4; lv++) {
+        size_t col = 80;
 
-        if (col + n > 76) { fputs("\n ", stdout); col = 0; }
-        putchar(' ');
-        for (c = FEATURES[i].name; *c; c++) putchar(*c == '_' ? '-' : *c);
-        col += n;
+        fputs(label[lv], stdout);
+        for (i = 0; i < NFEATURES; i++) {
+            size_t n = strlen(FEATURES[i].name) + 1;
+
+            if (FEATURES[i].level != level[lv]) continue;
+            if (col + n > 76) { fputs("\n   ", stdout); col = 2; }
+            putchar(' ');
+            for (c = FEATURES[i].name; *c; c++) putchar(*c == '_' ? '-' : *c);
+            col += n;
+        }
+        putchar('\n');
     }
-    fputs("\n\n"
+    fputs("\n"
         "For tests and benchmarks:\n"
         "      --chunk=BYTES        feed the input in pieces of this size\n"
         "      --bench=N            time N rounds over the files, print the fastest\n"
@@ -228,7 +243,7 @@ stream(int fd, const char *name, FILE *out, const char *outname, sizes *z)
 
         if (n < 0) {
             if (errno == EINTR) continue;
-            complain("%s: %s", name, strerror(errno));
+            sys_error(name);
             break;
         }
         if (!z->in && n >= 2 && ((in[0] == 0xff && in[1] == 0xfe) || (in[0] == 0xfe && in[1] == 0xff))) {
@@ -245,7 +260,7 @@ stream(int fd, const char *name, FILE *out, const char *outname, sizes *z)
         }
         free(buf);
         if (out && ferror(out)) {
-            complain("%s: %s", outname, strerror(errno));
+            sys_error(outname);
             break;
         }
         if (!n) {
@@ -296,7 +311,7 @@ make_backup(const char *file)
     strcat(bak, opt.suffix);
     unlink(bak);
     ok = !link(file, bak) || !rename(file, bak);
-    if (!ok) complain("%s: %s", bak, strerror(errno));
+    if (!ok) sys_error(bak);
     free(bak);
     return ok;
 }
@@ -309,7 +324,7 @@ write_to(int fd, const char *name, const char *target, sizes *z)
     int   ok = out && stream(fd, name, out, target, z);
 
     if (!out || (fclose(out) && ok)) {
-        complain("%s: %s", target, strerror(errno));
+        sys_error(target);
         ok = 0;
     }
     return ok;
@@ -359,17 +374,17 @@ replace(int fd, const char *name, const char *target, int walked, sizes *z)
         if (fchown(tfd, st.st_uid, st.st_gid)) errno = 0;
     }
     if (ok && fchmod(tfd, st.st_mode & 07777)) {
-        complain("%s: %s", label, strerror(errno));
+        sys_error(label);
         ok = 0;
     }
     if (fclose(out) && ok) {
-        complain("%s: %s", label, strerror(errno));
+        sys_error(label);
         ok = 0;
     }
     if (ok && !same) {
         ok = !opt.suffix || make_backup(real);
         if (ok && rename(t, real)) {
-            complain("%s: %s", label, strerror(errno));
+            sys_error(label);
             ok = 0;
         }
     }
@@ -404,7 +419,7 @@ enter(const char *file, size_t root)
         p = e + 1;
     }
     ok = dir >= 0 && !fchdir(dir);
-    if (!ok) complain("%s: %s", file, strerror(errno));
+    if (!ok) sys_error(file);
     if (dir >= 0) close(dir);
     p = ok ? strrchr(file, '/') + 1 : NULL;
     free(path);
@@ -487,7 +502,7 @@ process(const char *file, const char *target, int walked, sizes *z)
     struct stat st;
 
     fd = is_stdin ? STDIN_FILENO : open(target, O_RDONLY | (walked ? O_NOFOLLOW | O_NONBLOCK : 0));
-    if (fd < 0 || fstat(fd, &st)) { complain("%s: %s", name, strerror(errno)); return 0; }
+    if (fd < 0 || fstat(fd, &st)) return sys_error(name);
     if (S_ISDIR(st.st_mode)) {
         complain("%s: is a directory (use -r)", name);
         ok = 0;
@@ -559,7 +574,7 @@ slurp(const char *file, size_t *plen)
     uint8_t *in = need(malloc(cap));
     FILE    *f = fopen(file, "rb");
 
-    if (!f) { complain("%s: %s", file, strerror(errno)); exit(EX_FILE); }
+    if (!f) { sys_error(file); exit(EX_FILE); }
     while ((n = fread(in + len, 1, cap - len, f)) > 0) {
         len += n;
         if (len == cap) in = need(realloc(in, cap *= 2));
@@ -636,9 +651,11 @@ int
 main(int argc, char **argv)
 {
     /* in the order of FLICK_LEVEL_*, FLICK_WS_* and FLICK_COMMENTS_* */
-    static const char *const levels[] = { "none", "safe", "standard", "max", NULL };
-    static const char *const ws[] = { "off", "collapse", "aggressive", NULL };
-    static const char *const comments[] = { "keep", "safe", "all", NULL };
+#define X(name, v) [v] = #name,
+    static const char *const levels[] = { [FLICK_LEVEL_NONE] = "none", FLICK_LEVELS(X) NULL };
+    static const char *const ws[] = { FLICK_WS_MODES(X) NULL };
+    static const char *const comments[] = { FLICK_COMMENT_MODES(X) NULL };
+#undef X
     enum { O_KEEP = 256, O_ENABLE, O_DISABLE, O_MAXTAG, O_MAXSCRIPT, O_COMPRESSOR, O_CHUNK, O_BENCH, O_CPU, O_CPUS };
     static const struct option longopts[] = {
         { "in-place", optional_argument, NULL, 'i' }, { "output", required_argument, NULL, 'o' },
@@ -680,7 +697,7 @@ main(int argc, char **argv)
         case 'w': whitespace = choice("unknown whitespace mode '%s'", optarg, ws); break;
         case 'c': comment = choice("unknown comment mode '%s'", optarg, comments); break;
         case O_KEEP:
-            if (opt.cfg.nkeep == FLICK_MAX_KEEP || strlen(optarg) > 255)
+            if (opt.cfg.nkeep == FLICK_MAX_KEEP || strlen(optarg) > FLICK_KEEP_LEN)
                 bad_usage("--keep-comment=%s: too many or too long", optarg);
             opt.cfg.keep[opt.cfg.nkeep] = optarg;
             opt.cfg.keep_len[opt.cfg.nkeep++] = (uint8_t) strlen(optarg);
@@ -728,7 +745,7 @@ main(int argc, char **argv)
             if (!lstat(dir, &st) && S_ISLNK(st.st_mode)) strcat(dir, "/.");
             list.walk = strcmp(dir, "/") ? strlen(dir) : 0;
             if (nftw(dir, visit, 32, FTW_PHYS)) {
-                complain("%s: %s", dir, strerror(errno));
+                sys_error(dir);
                 list.failed = 1;
             }
             free(dir);

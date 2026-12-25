@@ -2,15 +2,14 @@
 // chunk-size invariance (under ASan), DOM equivalence, idempotence.
 // `node run.mjs [page]` splits the work over several processes; JOBS=1 does not.
 import { spawn } from 'node:child_process';
-import { readdirSync, readFileSync, existsSync, statSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { canon, firstDiff } from './dom.mjs';
 import { cases } from './cases.mjs';
-import { ASAN, BIN, run } from './util.mjs';
+import { ASAN, BIN, CORPUS as dir, corpus, run } from './util.mjs';
 
-const dir = new URL('./corpus/', import.meta.url).pathname;
 const only = process.argv[2];
-const pages = existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.html') && (!only || f.includes(only))) : [];
+const pages = corpus().filter((f) => !only || f.includes(only));
 // biggest first, so that dealing them out in turn gives even shares
 pages.sort((a, b) => statSync(dir + b).size - statSync(dir + a).size);
 

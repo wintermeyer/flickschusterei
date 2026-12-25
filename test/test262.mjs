@@ -7,7 +7,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import vm from 'node:vm';
-import { BIN, runAll } from './util.mjs';
+import { minifyScripts } from './util.mjs';
 
 const [root, filter = ''] = process.argv.slice(2);
 const jobs = Math.max(1, Math.floor(availableParallelism() / 2));
@@ -85,9 +85,7 @@ for (let i = 0; i < files.length; i += PER) {
   // the first would end the script, the second turns the minifier off
   }).filter((t) => !/<\/script|<!--/i.test(t.src) && !KNOWN.test(t.f));
   for (const t of tests) if (t.strict) t.src = `"use strict";\n${t.src}`;
-  const doc = (t) => `<script${t.module ? ' type=module' : ''}>${t.src}</script>`;
-  const out = runAll(BIN, ['--level', 'max'], tests.map(doc)).map((o) => o.replace(/^<script[^>]*>|<\/script>$/g, ''));
-  const plain = runAll(BIN, ['--level', 'max', '--disable', 'js-rename', '--disable', 'js-syntax'], tests.map(doc)).map((o) => o.replace(/^<script[^>]*>|<\/script>$/g, ''));
+  const [out, plain] = minifyScripts(tests.map((t) => [t.src, t.module]));
   for (const [k, t] of tests.entries()) {
     const a = await outcome(t.src, t);
     if (a === 'timeout') continue;

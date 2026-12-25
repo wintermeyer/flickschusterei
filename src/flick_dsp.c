@@ -207,7 +207,6 @@ flick_dsp_init(unsigned cpu_flags)
     flick_dsp.text_copy = flick_text_copy_c;
     flick_dsp.copy_until = flick_copy_until_c;
     flick_dsp.attr_span = flick_attr_span_c;
-    cpu_flags &= flick_cpu_detect();
     (void) cpu_flags;
 
 #ifdef FLICK_ARCH_AARCH64

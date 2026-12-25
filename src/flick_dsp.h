@@ -55,6 +55,8 @@ void     flick_set_init(flick_set *set, const char *members);
  * cannot express the classes exactly.
  */
 int      flick_classes_init(flick_set *set, const char *members, const uint8_t *bits);
+/* the classes of the bytes of an attribute value, as flick.c tells them apart */
+int      flick_attr_classes(flick_set *set);
 unsigned flick_cpu_detect(void);
 void     flick_dsp_init(unsigned cpu_flags); /* picks the best version per kernel */
 

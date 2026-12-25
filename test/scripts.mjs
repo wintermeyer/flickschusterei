@@ -5,7 +5,7 @@
 // Usage: node test/scripts.mjs [programs] [seed]
 import { readdirSync, readFileSync } from 'node:fs';
 import { jsCanon } from './dom.mjs';
-import { BIN, random, runAll } from './util.mjs';
+import { BIN, CORPUS, corpus, minifyScripts, random, runAll } from './util.mjs';
 
 const count = Number(process.argv[2] ?? 20000);
 const rnd = random(process.argv[3] ?? 1);
@@ -13,10 +13,7 @@ let bad = 0;
 
 /** Minify the scripts, compare; returns how many became shorter by the two. */
 function check(items) {
-  const page = ([src, module]) => `<script${module ? ' type=module' : ''}>${src}</script>`;
-  const text = (o) => o.replace(/^<script[^>]*>|<\/script>$/g, '');
-  const out = runAll(BIN, ['--level', 'max'], items.map(page)).map(text);
-  const plain = runAll(BIN, ['--level', 'max', '--disable', 'js-rename,js-syntax'], items.map(page)).map(text);
+  const [out, plain] = minifyScripts(items);
   let changed = 0;
   items.forEach(([src, module, name], i) => {
     if (out[i] !== plain[i]) changed++;
@@ -83,9 +80,9 @@ for (const f of readdirSync(`${root}node_modules`, { recursive: true })) {
   const src = readFileSync(`${root}node_modules/${f}`, 'utf8').replace(/^#!.*/, '');
   if (!/<\/script|<!--/i.test(src) && src.length < 1e6) real.push([src, /^\s*(import|export)\b/m.test(src), f]);
 }
-for (const f of readdirSync(`${root}corpus`).filter((x) => x.endsWith('.html'))) {
+for (const f of corpus()) {
   let n = 0;
-  for (const m of readFileSync(`${root}corpus/${f}`, 'utf8').matchAll(/<script\b([^>]*)>([^]*?)<\/script/gi)) {
+  for (const m of readFileSync(CORPUS + f, 'utf8').matchAll(/<script\b([^>]*)>([^]*?)<\/script/gi)) {
     if (/type=["']?(?!module|text\/javascript)/i.test(m[1]) || !m[2].trim()) continue;
     real.push([m[2], /type=["']?module/i.test(m[1]), `${f}, script ${++n}`]);
   }

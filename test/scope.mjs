@@ -5,6 +5,7 @@
 import { analyze } from 'eslint-scope';
 
 const lexical = (x) => /^(Function|Class)Declaration$/.test(x.type) || (x.type === 'VariableDeclaration' && x.kind !== 'var');
+const HAS_BODY = /^(If|While|DoWhile|For|ForIn|ForOf|Labeled)Statement$/;
 const split = (body) => body.filter((x) => x.type !== 'EmptyStatement').flatMap((x) => (
   x.type === 'VariableDeclaration' ? x.declarations.map((d) => ({ ...x, declarations: [d] })) : [x]));
 
@@ -50,12 +51,12 @@ function form(x, names) {
       y.property = `${x.property.type} ${x.property.name}`;
     } else if (k === 'directive') {
       y.directive = x.directive.replace(/\\u002f/gi, '/').replace(/\\(["'])/g, '$1');
-    } else if (/^(If|While|DoWhile|For|ForIn|ForOf|Labeled)Statement$/.test(x.type) && x[k]?.type === 'BlockStatement') {
+    } else if (HAS_BODY.test(x.type) && x[k]?.type === 'BlockStatement') {
       const body = split(x[k].body);
       // "{ var a; var b }" may have become "var a,b"
       y[k] = form(body.length && !body.some(lexical) && (x[k].body.length === 1 || body.every((s) => s.type === 'VariableDeclaration'))
         ? { type: 'BlockStatement', body } : { ...x[k], body }, names);
-    } else if (/^(If|While|DoWhile|For|ForIn|ForOf|Labeled)Statement$/.test(x.type) && ['body', 'consequent', 'alternate'].includes(k) && x[k]) {
+    } else if (HAS_BODY.test(x.type) && ['body', 'consequent', 'alternate'].includes(k) && x[k]) {
       y[k] = form({ type: 'BlockStatement', body: split([x[k]]) }, names);
     } else if (Array.isArray(x[k]) && (k === 'body' || (k === 'consequent' && x.type === 'SwitchCase'))) {
       y[k] = form(split(x[k]), names);

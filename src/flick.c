@@ -5,10 +5,10 @@
  * WHATWG tokenizer states closely enough to find token boundaries exactly,
  * plus three tiny streaming lexers (CSS, JS, JSON) for raw-text elements.
  * Text, comments and raw text are processed byte-stream style with a few
- * bytes of state. Only tags need to be seen whole; a tag split across two
- * input chunks is parked in the carry buffer. Nothing else is buffered.
- * Every transformation only removes bytes, which is what makes the
- * flick_bound() contract hold.
+ * bytes of state. Tags need to be seen whole; a tag split across two input
+ * chunks is parked in the carry buffer. A script is collected only for
+ * js_rename and js_syntax. No transformation adds bytes, which is what makes
+ * the flick_bound() contract hold.
  */
 #include "flick.h"
 #include "flick_dsp.h"
@@ -75,6 +75,17 @@ static flick_set SET_CSS;    /* what css_feed() has to look at one by one */
 static void kw_tables_init(void);
 static void css_tables_init(void);
 
+int
+flick_attr_classes(flick_set *set)
+{
+    /* one bit per row of the ASCII table, plus one each for & " ' */
+    static const uint8_t bits[] = {
+        C_AMP, C_DQ, C_SQ, 0x08, 0x10, 0x10, 0x10, 0x10, 0x20, 0x20, 0x80, 0x40
+    };
+
+    return flick_classes_init(set, "&\"' \t\n\f\r<=>`", bits);
+}
+
 void
 flick_global_init(void)
 {
@@ -119,14 +130,7 @@ flick_global_init(void)
     flick_set_init(&SET_TEXT, "<&");
     flick_set_init(&SET_JSON, "\"\\");
     flick_set_init(&SET_CSS, " \t\n\r\f/;\"'\\(");
-    {
-        /* one bit per row of the ASCII table, plus one each for & " ' */
-        static const uint8_t bits[] = {
-            C_AMP, C_DQ, C_SQ, 0x08, 0x10, 0x10, 0x10, 0x10, 0x20, 0x20, 0x80, 0x40
-        };
-
-        flick_classes_init(&CLS_ATTR, "&\"' \t\n\f\r<=>`", bits);
-    }
+    flick_attr_classes(&CLS_ATTR);
     g_cpu = flick_cpu_detect();
     flick_dsp_init(g_cpu);
     g_init = 1;
@@ -148,12 +152,20 @@ flick_set_cpu(unsigned flags)
     return g_cpu;
 }
 
+/* the features that change tags; without one of them tags are copied as they are */
+#define TAG_FEATURES (FLICK_F_ATTR_QUOTES | FLICK_F_ATTR_EMPTY | FLICK_F_ATTR_BOOL | FLICK_F_ATTR_DEFAULT \
+    | FLICK_F_ATTR_CLASS | FLICK_F_ATTR_CSS | FLICK_F_ATTR_JS | FLICK_F_SELF_CLOSE | FLICK_F_END_TAGS \
+    | FLICK_F_START_TAGS | FLICK_F_SORT_ATTRS | FLICK_F_SORT_CLASS | FLICK_F_LOWERCASE | FLICK_F_ATTR_ENTITIES \
+    | FLICK_F_ENTITIES | FLICK_F_LENIENT | FLICK_F_SVG_PATH | FLICK_F_SVG_XMLNS | FLICK_F_SVG_CLOSE)
+
 #define ISWS(c)    (T[(uint8_t) (c)] & T_WS)
 #define ISALPHA(c) (T[(uint8_t) (c)] & T_ALPHA)
+#define ISHEX(c)   ((T[(uint8_t) (c)] & T_DIGIT) || (LOW[(uint8_t) (c)] >= 'a' && LOW[(uint8_t) (c)] <= 'f'))
 
 /*
  * Copy a span of known length. Most are short, so 16 bytes go out blindly
- * where that much input is left, and 17 to 32 as two halves that overlap; FLICK_SLACK pays for what is written past n.
+ * where that much input is left, and 17 to 32 as two halves that overlap;
+ * FLICK_SLACK pays for what is written past n.
  * in_end is the end of the input v points into.
  */
 INLINE uint8_t *
@@ -660,17 +672,18 @@ js_init(jsmin *j, uint32_t f)
 
 static uint8_t *js_feed(jsmin *j, const uint8_t *p, const uint8_t *end, uint8_t *o);
 
+/* room for n bytes in a buffer that grows; 0 if there is no memory */
 static int
-js_hold_room(js_hold *h, size_t n)
+room(uint8_t **b, size_t *cap, size_t n)
 {
-    size_t   cap = n < 512 ? 1024 : 2 * n;
-    uint8_t *b;
+    size_t   c = n < 512 ? 1024 : 2 * n;
+    uint8_t *p;
 
-    if (n <= h->cap) return 1;
-    b = realloc(h->b, cap);
-    if (!b) return 0;
-    h->b = b;
-    h->cap = cap;
+    if (n <= *cap) return 1;
+    p = realloc(*b, c);
+    if (!p) return 0;
+    *b = p;
+    *cap = c;
     return 1;
 }
 
@@ -1231,7 +1244,7 @@ js_feed(jsmin *j, const uint8_t *p, const uint8_t *end, uint8_t *o)
                 j->st = JS_CODE; j->last = JT_STR; j->prev = o[-1];
                 continue;
             }
-            if (!j->kq && j->hold && js_hold_room(j->hold, j->klen)) {
+            if (!j->kq && j->hold && room(&j->hold->b, &j->hold->cap, j->klen)) {
                 memcpy(j->hold->b, j->key, j->klen);
                 j->hold->len = j->klen;
                 j->st = JS_HOLD;
@@ -1251,7 +1264,7 @@ js_feed(jsmin *j, const uint8_t *p, const uint8_t *end, uint8_t *o)
                 continue;
             }
             if (!done || h->len) {
-                if (!js_hold_room(h, h->len + n)) {
+                if (!room(&h->b, &h->cap, h->len + n)) {
                     o = js_hold_flush(j, o);
                     continue;
                 }
@@ -1429,6 +1442,14 @@ css_init(cssmin *c, int keep_bang)
     c->keep_bang = (uint8_t) keep_bang;
 }
 
+/* how many letters of "url" stand in front of the next byte, now that c is written */
+INLINE uint8_t
+css_url(uint8_t u, uint8_t c)
+{
+    c = LOW[c];
+    return c == 'u' ? 1 : c == 'r' && u == 1 ? 2 : c == 'l' && u == 2 ? 3 : 0;
+}
+
 static uint8_t *
 css_tok(cssmin *s, uint8_t c, uint8_t *o)
 {
@@ -1496,9 +1517,7 @@ css_feed(cssmin *s, const uint8_t *p, const uint8_t *end, uint8_t *o)
                     uint8_t u = (n == whole && n < 3) ? s->u : 0;
 
                     for (; k; k--) {
-                        uint8_t l = LOW[o[-(ptrdiff_t) k]];
-
-                        u = l == 'u' ? 1 : (l == 'r' && u == 1) ? 2 : (l == 'l' && u == 2) ? 3 : 0;
+                        u = css_url(u, o[-(ptrdiff_t) k]);
                     }
                     s->u = u;
                     s->prev = o[-1];
@@ -1520,14 +1539,7 @@ css_feed(cssmin *s, const uint8_t *p, const uint8_t *end, uint8_t *o)
                 s->u = 0;
                 continue;
             }
-            {
-                uint8_t l = LOW[c];
-
-                if (l == 'u') s->u = 1;
-                else if (l == 'r' && s->u == 1) s->u = 2;
-                else if (l == 'l' && s->u == 2) s->u = 3;
-                else s->u = 0;
-            }
+            s->u = css_url(s->u, c);
             continue;
 
         case CS_ESC:
@@ -1535,7 +1547,7 @@ css_feed(cssmin *s, const uint8_t *p, const uint8_t *end, uint8_t *o)
             *o++ = c; p++;
             s->prev = 'a';
             s->esc = c;
-            if ((c >= '0' && c <= '9') || (LOW[c] >= 'a' && LOW[c] <= 'f')) {
+            if (ISHEX(c)) {
                 s->st = CS_HEX;
                 s->hex = 1;
             } else {
@@ -1543,8 +1555,7 @@ css_feed(cssmin *s, const uint8_t *p, const uint8_t *end, uint8_t *o)
             }
             continue;
         case CS_HEX:
-            if (s->hex < 6 && ((c >= '0' && c <= '9')
-                               || (LOW[c] >= 'a' && LOW[c] <= 'f')))
+            if (s->hex < 6 && ISHEX(c))
             {
                 *o++ = c; p++; s->hex++;
                 continue;
@@ -1707,8 +1718,7 @@ struct flick {
     uint8_t  svg_ok, svg_text, nsvg;
     uint8_t  svg_open[16];
     /* a start tag that still lacks its '>'; 2: a '/' needs a space before it */
-    uint8_t  half, half_len;
-    uint8_t  half_name[16];
+    uint8_t  half;
     uint16_t p_open;       /* at least as many as there are <p> on the stack */
     uint16_t sp;
     uint32_t pre_depth, foreign_depth;
@@ -1728,23 +1738,18 @@ void
 flick_cfg_default(flick_cfg *cfg)
 {
     memset(cfg, 0, sizeof(*cfg));
-    cfg->max_tag = 256 * 1024;
-    cfg->max_script = 1024 * 1024;
+    cfg->max_tag = FLICK_MAX_TAG;
+    cfg->max_script = FLICK_MAX_SCRIPT;
     flick_cfg_level(cfg, FLICK_LEVEL_SAFE);
 }
 
 void
 flick_cfg_level(flick_cfg *cfg, int level)
 {
-    static const uint32_t standard = 0x1fffu | FLICK_F_CONTROL | FLICK_F_SORT_ATTRS
-        | FLICK_F_LOWERCASE | FLICK_F_ATTR_ENTITIES | FLICK_F_ENTITIES;
-
-    cfg->flags = level == FLICK_LEVEL_NONE ? 0
-               : level == FLICK_LEVEL_SAFE ? FLICK_F_CONTROL
-               : level == FLICK_LEVEL_STANDARD ? standard
-               : standard | FLICK_F_LENIENT | FLICK_F_JS_REWRITE
-                 | FLICK_F_SVG_PATH | FLICK_F_SVG_XMLNS | FLICK_F_SVG_CLOSE | FLICK_F_JS_QUOTES
-                 | FLICK_F_JS_RENAME | FLICK_F_JS_SYNTAX;
+    cfg->flags = 0;
+#define X(id, f, lv) if (lv && level >= lv) cfg->flags |= f;
+    FLICK_FEATURES(X)
+#undef X
     cfg->whitespace = level == FLICK_LEVEL_NONE ? FLICK_WS_OFF
                     : level == FLICK_LEVEL_MAX ? FLICK_WS_AGGRESSIVE : FLICK_WS_COLLAPSE;
     cfg->comments = level == FLICK_LEVEL_NONE ? FLICK_COMMENTS_KEEP : FLICK_COMMENTS_SAFE;
@@ -2024,6 +2029,13 @@ pend_settle(flick *s, int closer, uint8_t *o)
     return o;
 }
 
+/* "</body>" and "</html>" close nothing: the end tags that wait go on waiting */
+static int
+closes_nothing(const flick *s, int id)
+{
+    return (id == E_body || id == E_html) && (s->f & FLICK_F_END_TAGS) && !s->stack_broken && !s->lt_prev;
+}
+
 /* what resolve() does about them; an end tag that may close them decides itself */
 static uint8_t *
 pend_resolve(flick *s, int kind, int id, int textish, uint8_t *o)
@@ -2039,9 +2051,7 @@ pend_resolve(flick *s, int kind, int id, int textish, uint8_t *o)
              * "</body>" and "</html>" close nothing. They are held back
              * themselves, so the decision can wait for what comes after.
              */
-            if ((id == E_body || id == E_html) && (s->f & FLICK_F_END_TAGS)
-                && !s->lt_prev)
-                return o;
+            if (closes_nothing(s, id)) return o;
             if (id && ST_TOP(s) == id) return o;   /* end_tag() settles it */
         }
     }
@@ -2060,7 +2070,7 @@ resolve_pending(flick *s, int kind, int id, unsigned fl, uint8_t *o)
 
     if (s->ws_pending && s->pend_next && !s->lt_prev) {
         s->ws_pending = 0;
-        s->ws_keep = (s->ws_nl && (s->f & FLICK_F_KEEP_NEWLINES)) ? '\n' : ' ';
+        s->ws_keep = s->ws_nl ? '\n' : ' ';
     }
     s->pend_next = 0;
     if (s->ws_pending) {
@@ -2199,7 +2209,7 @@ resolve_pending(flick *s, int kind, int id, unsigned fl, uint8_t *o)
     }
 
     if (emit_ws)
-        *o++ = (s->ws_nl && (s->f & FLICK_F_KEEP_NEWLINES)) ? '\n' : ' ';
+        *o++ = s->ws_nl ? '\n' : ' ';
     s->ws_nl = 0;
     return o;
 }
@@ -2323,19 +2333,29 @@ static const char *const BOOL_ATTRS[] = {
 
 /*
  * What may stand in an <svg> that we rewrite. Shapes and containers come first:
- * whitespace next to them is never rendered. Longer
- * names than a name16 holds are not possible here.
+ * whitespace next to them is never rendered. Longer names than a name16 holds
+ * are not possible here.
  */
-static const char *const SVG_NAMES[] = {
-    "path", "polygon", "polyline",
-    "circle", "rect", "line", "ellipse", "g", "defs", "stop", "use", "symbol",
-    "lineargradient", "radialgradient", "clippath", "mask", "pattern", "marker",
-    "image", "filter", "fegaussianblur", "feoffset", "feblend", "feflood",
-    "fecolormatrix", "fecomposite", "femerge", "femergenode", "animate",
-    "animatetransform", "animatemotion", "set", "svg",
-    "text", "tspan", "textpath", "a", "title", "desc", NULL
+#define SVG_ELEMENTS(X) \
+    X(path) X(polygon) X(polyline) X(circle) X(rect) X(line) X(ellipse) X(g) \
+    X(defs) X(stop) X(use) X(symbol) X(lineargradient) X(radialgradient) \
+    X(clippath) X(mask) X(pattern) X(marker) X(image) X(filter) \
+    X(fegaussianblur) X(feoffset) X(feblend) X(feflood) X(fecolormatrix) \
+    X(fecomposite) X(femerge) X(femergenode) X(animate) X(animatetransform) \
+    X(animatemotion) X(set) X(svg) X(text) X(tspan) X(textpath) X(a) \
+    X(title) X(desc)
+enum {
+    SVG_NONE,
+#define X(n) SVG_##n,
+    SVG_ELEMENTS(X)
+#undef X
 };
-enum { SVG_PATH = 1, SVG_POLYLINE = 3, SVG_SVG = 33, SVG_TITLE = 38 };
+static const char *const SVG_NAMES[] = {
+#define X(n) #n,
+    SVG_ELEMENTS(X)
+#undef X
+    NULL
+};
 
 static int
 ci_eq(const uint8_t *a, size_t n, const char *lit)
@@ -2647,6 +2667,29 @@ start_effects(flick *s, int id, unsigned fl, uint16_t key, int self_close,
     else if (!(fl & EF_TRANSP)) s->at_boundary = 0;
 }
 
+/*
+ * In text only '<' and '&' mean anything, so a reference to '>' or to a
+ * quote can be the character itself. These are the ones rewritten.
+ */
+static const struct { const char *s; uint8_t len, c; } TEXT_REFS[] = {
+    { "&gt;", 4, '>' }, { "&quot;", 6, '"' }, { "&#39;", 5, '\'' },
+    { "&apos;", 6, '\'' }, { "&#34;", 5, '"' }, { "&#x27;", 6, '\'' },
+    { "&#x22;", 6, '"' }, { "&#X27;", 6, '\'' }, { "&#X22;", 6, '"' },
+};
+#define N_TEXT_REFS (sizeof(TEXT_REFS) / sizeof(TEXT_REFS[0]))
+
+/* the one at p, or N_TEXT_REFS */
+static size_t
+text_ref(const uint8_t *p, const uint8_t *e)
+{
+    size_t i;
+
+    if (e - p < 4 || !(p[1] == 'g' || p[1] == 'q' || p[1] == '#' || p[1] == 'a')) return N_TEXT_REFS;
+    for (i = 0; i < N_TEXT_REFS; i++)
+        if ((size_t) (e - p) >= TEXT_REFS[i].len && !memcmp(p, TEXT_REFS[i].s, TEXT_REFS[i].len)) break;
+    return i;
+}
+
 /* what decode_refs() came across */
 #define REF_OTHER 1  /* decoded the quote that the value is not wrapped in */
 #define REF_WRAP  2  /* left one alone because it is the quote around the value */
@@ -2671,18 +2714,15 @@ decode_refs(const uint8_t *v, size_t n, int quote, int all, uint8_t *d, int *see
 
     *seen = 0;
     for (;;) {
-        size_t  r = 0, left;
+        size_t  r = 0, left, i;
         uint8_t c = 0;
 
         while (v < e && *v != '&') *d++ = *v++;
         if (v == e) return (size_t) (d - d0);
         left = (size_t) (e - v) - 1;
-        if (left >= 5 && !memcmp(v + 1, "quot;", 5)) {
-            r = 6;
-            c = '"';
-        } else if (all && left >= 3 && !memcmp(v + 1, "gt;", 3)) {
-            r = 4;
-            c = '>';
+        if ((i = text_ref(v, e)) < N_TEXT_REFS && (all || TEXT_REFS[i].c != '>')) {
+            r = TEXT_REFS[i].len;
+            c = TEXT_REFS[i].c;
         } else if (left >= 4 && !memcmp(v + 1, "amp;", 4)) {
             const uint8_t *t = v + 5;
 
@@ -2691,17 +2731,6 @@ decode_refs(const uint8_t *v, size_t n, int quote, int all, uint8_t *d, int *see
                 if (t == v + 5 ? (t == e || *t != '#') : (t < e && *t == '=')) r = 5;
             }
             c = '&';
-        } else if (left >= 4 && v[1] == '#' && v[2] == '3' && v[4] == ';'
-                   && (v[3] == '4' || v[3] == '9')) {
-            r = 5;
-            c = (v[3] == '4') ? '"' : '\'';
-        } else if (left >= 5 && v[1] == '#' && (v[2] | 0x20) == 'x' && v[3] == '2'
-                   && v[5] == ';' && (v[4] == '2' || v[4] == '7')) {
-            r = 6;
-            c = (v[4] == '2') ? '"' : '\'';
-        } else if (left >= 5 && !memcmp(v + 1, "apos;", 5)) {
-            r = 6;
-            c = '\'';
         }
         if (c == quote) {
             *seen |= REF_WRAP;
@@ -2757,7 +2786,7 @@ svg_push(flick *s, int n)
 {
     if (s->nsvg == sizeof(s->svg_open)) { s->svg_ok = 0; return; }
     s->svg_open[s->nsvg++] = (uint8_t) n;
-    s->svg_text = n >= SVG_TITLE;
+    s->svg_text = n >= SVG_title;
 }
 
 /*
@@ -2955,22 +2984,19 @@ start_tag(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po)
     id = el_lookup(key);
     fl = EL[id].fl;
     tf = s->f;
-    raw = overflow || !(tf & FLICK_F_TAG_MASK);
+    raw = overflow || !(tf & TAG_FEATURES);
     lower = !foreign && !(fl & EF_FOREIGN) && (tf & FLICK_F_LOWERCASE);
 
     /* an overlong tag is opaque: nothing before it may depend on what it is */
-    if (foreign) {
-        svg = svg_tag(s, key, 0);
-        fl = svg && svg <= SVG_SVG ? EF_BLOCK : 0;
-    }
+    if (foreign) svg = svg_tag(s, key, 0);
     if (UNLIKELY((size_t) (q - p) > s->cfg.max_tag)) {
         overflow = 1;
         svg = 0;
         o = resolve(s, K_TEXT, 0, 0, *po);
     } else {
-        o = resolve(s, K_START, foreign ? 0 : id, fl, *po);
+        o = foreign ? resolve(s, K_START, 0, svg && svg <= SVG_svg ? EF_BLOCK : 0, *po)
+                    : resolve(s, K_START, id, fl, *po);
     }
-    if (foreign) fl = EL[id].fl;
     t0 = o;
 
     /* classify attributes; some decide the fate of the element's content */
@@ -3089,7 +3115,7 @@ start_tag(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po)
                 switch (a->kind) {
                 case A_D: case A_POINTS:
                     if ((tf & FLICK_F_SVG_PATH) && !moved
-                        && (a->kind == A_D ? svg == SVG_PATH : svg > SVG_PATH && svg <= SVG_POLYLINE))
+                        && (a->kind == A_D ? svg == SVG_path : svg > SVG_path && svg <= SVG_polyline))
                     {
                         size_t vl = svg_numbers(v, vlen, o + 2, a->kind == A_POINTS, quote ? ' ' : ',');
 
@@ -3195,12 +3221,10 @@ start_tag(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po)
         o = t0;
         memcpy(o, p, (size_t) (q - p));
         o += q - p;
-    } else if (svg && svg < SVG_SVG && !self_close && (tf & FLICK_F_SVG_CLOSE)) {
+    } else if (svg && svg < SVG_svg && !self_close && (tf & FLICK_F_SVG_CLOSE)) {
         /* the '>' waits: with the end tag right behind it, "/>" says it all */
         o--;
         s->half = (uint8_t) (1 + last_unq);
-        s->half_len = (uint8_t) nlen;
-        memcpy(s->half_name, name, nlen);
     }
 
 effects:
@@ -3210,12 +3234,12 @@ effects:
 
     if (foreign) {
         if (overflow) s->svg_ok = 0;
-        if (svg && svg <= SVG_SVG) s->at_boundary = 1;
+        if (svg && svg <= SVG_svg) s->at_boundary = 1;
         if (svg && !self_close) svg_push(s, svg);
     } else if (id == E_svg && !self_close) {
         s->svg_ok = !overflow;
         s->nsvg = 0;
-        svg_push(s, SVG_SVG);
+        svg_push(s, SVG_svg);
         if (!overflow) s->at_boundary = 1;
     }
 
@@ -3313,9 +3337,9 @@ end_tag(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po)
     }
 
     if (UNLIKELY(s->foreign_depth)) {
-        int svg = svg_tag(s, key, 1), shape = svg && svg <= SVG_SVG, half = 0;
+        int svg = svg_tag(s, key, 1), shape = svg && svg <= SVG_svg, half = 0;
 
-        if (s->half && !s->ws_pending && (s->f & FLICK_F_SVG_CLOSE) && s->half_len == nlen && !memcmp(s->half_name, name, nlen)) {
+        if (svg && s->half && !s->ws_pending) {
             half = s->half;
             s->half = 0;
         }
@@ -3345,7 +3369,7 @@ end_tag(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po)
     o = resolve(s, K_END, id, fl | inner, o);
     matched = end_pop(s, id, fl, name_key(id, key));
 
-    if (UNLIKELY(!(s->f & FLICK_F_TAG_MASK))) {
+    if (UNLIKELY(!(s->f & TAG_FEATURES))) {
         memcpy(o, p, (size_t) (e - p));
         end_mark(s, id, fl);
         *po = o + (e - p);
@@ -3369,9 +3393,7 @@ end_tag(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po)
      * Not so for </body> and </html>, where resolve() left them waiting.
      */
     memset(&s->settle_in, 0, sizeof(s->settle_in));
-    if (s->npend && !((id == E_body || id == E_html) && (s->f & FLICK_F_END_TAGS)
-                      && !s->stack_broken && !s->lt_prev))
-    {
+    if (s->npend && !closes_nothing(s, id)) {
         o = pend_settle(s, (top && (fl & (EF_LPOP | EF_ORD))) ? id : 0, o);
         /* whitespace that stood before a dropped tag now stands before this one */
         if (s->settle_ws && !inner) *o++ = s->settle_ws;
@@ -3470,15 +3492,7 @@ script_add(flick *s, const uint8_t *p, size_t n)
 {
     size_t len = s->script_len + n;
 
-    if (len > s->cfg.max_script) return 0;
-    if (len > s->script_cap) {
-        size_t   cap = len < 2048 ? 4096 : 2 * len;
-        uint8_t *b = realloc(s->script, cap);
-
-        if (!b) return 0;
-        s->script = b;
-        s->script_cap = cap;
-    }
+    if (len > s->cfg.max_script || !room(&s->script, &s->script_cap, len)) return 0;
     memcpy(s->script + s->script_len, p, n);
     s->script_len = len;
     return 1;
@@ -3672,7 +3686,7 @@ raw_run(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po, int final,
 /* ------------------------------------------------------------------ */
 /* comments                                                            */
 
-#define COMMENT_WINDOW 40
+#define COMMENT_WINDOW FLICK_KEEP_LEN
 
 static const uint8_t *
 comment_open(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po, int final)
@@ -3721,17 +3735,11 @@ comment_open(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po, int f
              * frameworks for hydration ("<!--$-->", "<!---->", "<!--[-->",
              * "<!-- -->", "<!-- ko -->") do not, or are blank.
              */
-            if (win == 0 || !ISWS(c[0])) {
-                keep = 1;
-            } else {
-                for (k = c; k < c + win && ISWS(*k); k++) { }
-                if (k == c + win) keep = (win < COMMENT_WINDOW);
-                else if (*k == '-') keep = 1;
-                else if ((size_t) (c + win - k) >= 3
-                         && ((k[0] == 'k' && k[1] == 'o' && ISWS(k[2]))
-                             || (k[0] == '/' && k[1] == 'k' && k[2] == 'o')))
-                    keep = 1;
-            }
+            for (k = c; k < c + win && ISWS(*k); k++) { }
+            if (k == c) keep = 1;
+            else if (k == c + win) keep = win < COMMENT_WINDOW;
+            else keep = *k == '-' || ((size_t) (c + win - k) >= 3
+                                      && ((k[0] == 'k' && k[1] == 'o' && ISWS(k[2])) || !memcmp(k, "/ko", 3)));
         }
     }
 
@@ -3818,17 +3826,6 @@ text_tail(flick *s, const uint8_t *o0, const uint8_t *o)
     if (o > o0) s->lt = (o[-1] == '&');
 }
 
-/*
- * In text only '<' and '&' mean anything, so a reference to '>' or to a
- * quote can be the character itself. These are the ones rewritten.
- */
-static const struct { const char *s; uint8_t len, c; } TEXT_REFS[] = {
-    { "&gt;", 4, '>' }, { "&quot;", 6, '"' }, { "&#39;", 5, '\'' },
-    { "&apos;", 6, '\'' }, { "&#34;", 5, '"' }, { "&#x27;", 6, '\'' },
-    { "&#x22;", 6, '"' }, { "&#X27;", 6, '\'' }, { "&#X22;", 6, '"' },
-};
-#define N_TEXT_REFS (sizeof(TEXT_REFS) / sizeof(TEXT_REFS[0]))
-
 /* rewrite them in what was just written to [b, o); returns the new end */
 static uint8_t *
 text_refs(uint8_t *b, uint8_t *o)
@@ -3839,14 +3836,7 @@ text_refs(uint8_t *b, uint8_t *o)
     if (!a) return o;
     for (d = a; a < o; ) {
         /* a is at an ampersand */
-        i = N_TEXT_REFS;
-        if (o - a >= 4 && (a[1] == 'g' || a[1] == 'q' || a[1] == '#' || a[1] == 'a')) {
-            for (i = 0; i < N_TEXT_REFS; i++) {
-                if ((size_t) (o - a) >= TEXT_REFS[i].len
-                    && !memcmp(a, TEXT_REFS[i].s, TEXT_REFS[i].len))
-                    break;
-            }
-        }
+        i = text_ref(a, o);
         if (i < N_TEXT_REFS) {
             *d++ = TEXT_REFS[i].c;
             a += TEXT_REFS[i].len;
@@ -3924,7 +3914,7 @@ text_run(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po, int final
                 && !(s->wsmode == FLICK_WS_AGGRESSIVE && s->at_boundary))
             {
                 s->ws_pending = 1;
-                if (s->f & FLICK_F_KEEP_NEWLINES) s->ws_nl |= nl;
+                s->ws_nl |= nl;
             }
             if (p == end || *p == '<') break;
         }
@@ -4055,11 +4045,10 @@ run(flick *s, const uint8_t *buf, size_t len, uint8_t **po, int final)
                         }
                     }
                 } else if (s->f & FLICK_F_LOWERCASE) {
-                    size_t i, m = avail - 2 < 7 ? avail - 2 : 7;
+                    int m = pm(p + 2, avail - 2, "doctype", 7);
 
-                    for (i = 0; i < m && LOW[p[2 + i]] == (uint8_t) "doctype"[i]; i++) ;
-                    if (i == m && m < 7 && !final) goto small;
-                    if (i == 7) {
+                    if (m == 2 && !final) goto small;
+                    if (m == 1) {
                         o = resolve(s, K_COMMENT, 0, 0, o);
                         s->last_kind = K_COMMENT;
                         s->mode = M_COPY_GT;
@@ -4163,16 +4152,7 @@ out:
 static int
 carry_add(flick *s, const uint8_t *p, size_t n)
 {
-    if (s->clen + n > s->ccap) {
-        size_t   cap = s->ccap ? s->ccap : 512;
-        uint8_t *nb;
-
-        while (cap < s->clen + n) cap *= 2;
-        nb = realloc(s->carry, cap);
-        if (!nb) return 0;
-        s->carry = nb;
-        s->ccap = cap;
-    }
+    if (!room(&s->carry, &s->ccap, s->clen + n)) return 0;
     memmove(s->carry + s->clen, p, n);
     s->clen += n;
     return 1;

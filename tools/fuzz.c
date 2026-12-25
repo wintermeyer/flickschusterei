@@ -16,6 +16,11 @@
 
 static uint64_t rs;
 
+/* every feature there is */
+#define X(id, f, lv) | f
+static const uint32_t ALL = 0 FLICK_FEATURES(X);
+#undef X
+
 static uint32_t
 rnd(void)
 {
@@ -91,7 +96,8 @@ main(int argc, char **argv)
     long      iters, it;
     int       nseed = argc - 3, i;
     uint8_t **seed, *buf, *o1, *o2;
-    size_t   *slen, cap = 0;
+    size_t   *slen;
+    const size_t cap = 8192;
     unsigned  cpu;
 
     if (argc < 4) { fprintf(stderr, "usage: fuzz ITERATIONS SEED file...\n"); return 2; }
@@ -109,9 +115,7 @@ main(int argc, char **argv)
         seed[i] = malloc(n ? n : 1);
         slen[i] = fread(seed[i], 1, n, f);
         fclose(f);
-        if (slen[i] > cap) cap = slen[i];
     }
-    cap = 8192;
     buf = malloc(cap + 512);
     o1 = malloc(2 * cap + 4096);
     o2 = malloc(2 * cap + 4096);
@@ -158,7 +162,7 @@ main(int argc, char **argv)
 
         flick_cfg_default(&cfg);
         flick_cfg_level(&cfg, rnd() % 4 ? FLICK_LEVEL_MAX : rnd() % 4);
-        if (rnd() % 3 == 0) cfg.flags = rnd() & 0x1fffffff;
+        if (rnd() % 3 == 0) cfg.flags = rnd() & ALL;
         if (rnd() % 3 == 0) cfg.whitespace = (uint8_t) (rnd() % 3);
         if (rnd() % 3 == 0) cfg.comments = (uint8_t) (rnd() % 3);
         if (rnd() % 8 == 0) cfg.max_tag = 256 + rnd() % 64;

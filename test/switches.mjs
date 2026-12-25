@@ -2,14 +2,13 @@
 // Every switch by itself: only it on, and everything but it. The DOM has to
 // stay the same, and what is switched off has to stay byte for byte.
 // Usage: node test/switches.mjs
-import { readdirSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { canon, firstDiff } from './dom.mjs';
-import { BIN, runAll } from './util.mjs';
+import { BIN, CORPUS, corpus, runAll } from './util.mjs';
 
-const dir = new URL('./corpus/', import.meta.url).pathname;
 const header = readFileSync(new URL('../src/flick.h', import.meta.url), 'utf8');
-const features = [...header.matchAll(/^ {4}X\((\w+),/gm)].map((m) => m[1].replace(/_/g, '-'));
-const pages = readdirSync(dir).filter((f) => f.endsWith('.html')).map((f) => readFileSync(dir + f, 'utf8')).filter((s) => s.length < 150000);
+const features = [...header.matchAll(/^ {4}X\((\w+), FLICK_F_/gm)].map((m) => m[1].replace(/_/g, '-'));
+const pages = corpus().map((f) => readFileSync(CORPUS + f, 'utf8')).filter((s) => s.length < 150000);
 pages.push('<script> var a = "x" ; function f ( long ) { return true + long } </script><script type=application/ld+json> { "a" : 1 } </script>'
   + '<style> a { b : c } </style><p  style=" a : b " onclick=" f( 1 ) " class="  b  a ">x &amp; y<svg xmlns="http://www.w3.org/2000/svg"><path d="M 1 , 2 L 3 , 4"></path></svg>');
 
@@ -29,16 +28,21 @@ const untouched = {
 const known = pages.map(() => ({}));
 const original = (i, mode) => (known[i][mode] ??= canon(pages[i], mode));
 function check(name, args, mode) {
-  runAll(BIN, args, pages).forEach((out, i) => {
+  const outs = runAll(BIN, args, pages);
+  outs.forEach((out, i) => {
     if (out.length > pages[i].length) fail(`${name}: page ${i} grew`);
     const d = firstDiff(original(i, mode), canon(out, mode));
     if (d) fail(`${name}: page ${i}: DOM differs at ${d}`);
   });
+  return outs;
 }
+// these only say how another feature works, the js-* ones how `js` does
+const MODIFIERS = /^(keep-newlines|keep-bang-comments|control-comments|js-.*)$/;
 
 if (runAll(BIN, ['--level', 'none'], pages).some((out, i) => out !== pages[i])) fail('level none changes something');
 for (const f of features) {
-  check(`only ${f}`, ['--level', 'none', '--enable', f], 'exact');
+  const alone = check(`only ${f}`, ['--level', 'none', '--enable', f], 'exact');
+  if (!MODIFIERS.test(f) && alone.every((out, i) => out === pages[i])) fail(`${f} does nothing by itself`);
   check(`all but ${f}`, ['--level', 'max', '--disable', f], 'aggressive');
 }
 for (const [list, re] of Object.entries(untouched)) {

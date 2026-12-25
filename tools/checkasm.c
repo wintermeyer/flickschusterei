@@ -90,7 +90,6 @@ check(unsigned flags, const char *name)
 {
     flick_dsp_t ref, asm_;
     flick_set   sets[NSETS], cls;
-    static const uint8_t bits[] = { 1, 2, 4, 8, 0x10, 0x10, 0x10, 0x10, 0x20, 0x20, 0x20, 0x40 };
     static const uint8_t quotes[] = { '"', '\'', 'x', 0xff };
     uint8_t     orig[300];
     size_t      n, k;
@@ -102,7 +101,7 @@ check(unsigned flags, const char *name)
     asm_ = flick_dsp;
     for (k = 0; k < NSETS; k++) flick_set_init(&sets[k], SETS[k]);
     if (!src_end) { src_end = guarded(); dst_end = guarded(); }
-    if (!flick_classes_init(&cls, "&\"' \t\n\f\r<=>`", bits)) {
+    if (!flick_attr_classes(&cls)) {
         fprintf(stderr, "FAIL class tables are not exact\n");
         return -1;
     }
@@ -169,7 +168,6 @@ bench_one(size_t len)
     static const char *const kname[K] = { "text_copy", "copy_until", "attr_span" };
     static uint8_t  text[N][4096 + 64], word[N][4096 + 64];
     static uint8_t  out[4096 + 64];
-    static const uint8_t bits[] = { 1, 2, 4, 8, 0x10, 0x10, 0x10, 0x10, 0x20, 0x20, 0x20, 0x40 };
     flick_set         set, cls;
     size_t          i, j, c, nv = 0;
     volatile size_t sink = 0;
@@ -178,7 +176,7 @@ bench_one(size_t len)
     const char     *names[NCPUS + 1];
 
     flick_set_init(&set, SETS[0]);
-    flick_classes_init(&cls, "&\"' \t\n\f\r<=>`", bits);
+    flick_attr_classes(&cls);
     for (i = 0; i < N; i++) {
         for (j = 0; j < len; j++) {
             word[i][j] = (uint8_t) ('a' + rnd() % 26);

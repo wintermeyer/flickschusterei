@@ -129,6 +129,13 @@ fail(js_t *j)
     j->l.w = W_NONE;
 }
 
+/* read on from an earlier place; a failure is final */
+static void
+back(js_t *j, const lex_t *at)
+{
+    if (!j->err) j->l = *at;
+}
+
 /*
  * A script can be written to make us slow: arrow functions in the parameters of
  * arrow functions, names that share a hash, many blocks around many names. So
@@ -691,7 +698,7 @@ binding(js_t *j, int kind)
                     if (!j->err) {
                         j->l = at;
                         declare(j, kind, 1);
-                        if (!j->err) j->l = behind;
+                        back(j, &behind);
                     }
                 }
                 initializer(j);
@@ -706,13 +713,20 @@ binding(js_t *j, int kind)
     j->depth--;
 }
 
+/* one of a list: the line break behind its '}' can go */
+static void
+list_item(js_t *j)
+{
+    statement(j, 1);
+    if (!j->err && j->s[j->l.before - 1] == '}') join_lines(j);
+}
+
 static void
 statements(js_t *j, int end)
 {
     while (!j->err && !is(j, end)) {
         if (is(j, T_EOF)) { fail(j); return; }
-        statement(j, 1);
-        if (!j->err && j->s[j->l.before - 1] == '}') join_lines(j);
+        list_item(j);
     }
 }
 
@@ -796,7 +810,7 @@ arrow(js_t *j, int async)
         plain = is(j, T_ID) && !j->l.nl;
         next(j);
         plain = plain && is(j, ')') && !j->l.nl;
-        if (!j->err) j->l = at;
+        back(j, &at);
         parameters(j);
         if (plain && j->nuses == uses + 1) {
             edit_bracket(j, open);
@@ -837,7 +851,7 @@ static void
 rewind_to(js_t *j, const mark_t *m)
 {
     if (j->err) return;
-    j->l = m->l; j->nscopes = m->nscopes; j->ndecls = m->ndecls; j->nuses = m->nuses;
+    back(j, &m->l); j->nscopes = m->nscopes; j->ndecls = m->ndecls; j->nuses = m->nuses;
     j->nedits = m->nedits;
 }
 
@@ -873,7 +887,7 @@ modifier(js_t *j, int in_class)
     yes = !(is(j, '(') || is(j, ',') || is(j, '}') || is(j, ':') || is(j, '=') || is(j, ';') || is(j, T_EOF))
           && !(at.w == W_async && j->l.nl)
           && !((at.w == W_get || at.w == W_set) && is(j, '*'));
-    if (!yes && !j->err) j->l = at;
+    if (!yes) back(j, &at);
     return yes;
 }
 
@@ -934,7 +948,7 @@ members(js_t *j, int in_class)
             if (!j->err) {
                 j->l = at;
                 use(j, 1);
-                if (!j->err) j->l = behind;
+                back(j, &behind);
             }
             /* "{a = 1}" is a pattern whose "=" comes later */
             if (take(j, '=')) assign(j);
@@ -1043,7 +1057,7 @@ name_or_arrow(js_t *j, int named)
     if (is(j, T_ARROW)) {
         rewind_to(j, &at);
         arrow(j, 0);
-    } else if (at.l.w == W_undefined && !named && value_ends(j) && !is(j, '=') && !is(j, T_ASSIGN) && !is(j, T_DIVA)) {
+    } else if (j->syntax && at.l.w == W_undefined && !named && value_ends(j) && !is(j, '=') && !is(j, T_ASSIGN) && !is(j, T_DIVA)) {
         j->uses[j->nuses - 1].undef = 1;
         j->undefs++;
     }
@@ -1262,9 +1276,9 @@ declaration_statement(js_t *j, int kind, int word, int list_level)
         if (is(j, ';')) next(j);
         else if (!j->l.nl) break;
         gap = blank_before(j);
-        if (j->l.w != word || !gap) { if (!j->err) j->l = at; break; }
+        if (j->l.w != word || !gap) { back(j, &at); break; }
         if (word == W_let ? !let(j) : (next(j), 0)) break;
-        if (!blank_before(j)) { if (!j->err) j->l = at; break; }
+        if (!blank_before(j)) { back(j, &at); break; }
         edit(j, from, j->l.ts - from, ",");
     }
     semicolon(j);
@@ -1334,10 +1348,9 @@ branch(js_t *j)
     blank = blank_before(j);
     while (!j->err && !is(j, '}')) {
         if (is(j, T_EOF)) { fail(j); return; }
-        statement(j, 1);
+        list_item(j);
         if (!j->simple) n++;
         n++;
-        if (!j->err && j->s[j->l.before - 1] == '}') join_lines(j);
     }
     want(j, '}');
     j->scope = old;
@@ -1416,7 +1429,7 @@ switch_statement(js_t *j)
         } else if (take_word(j, W_default)) {
             want(j, ':');
         } else {
-            statement(j, 1);
+            list_item(j);
         }
     }
     want(j, '}');
@@ -1481,7 +1494,7 @@ again:
 
         next(j);
         if (is(j, '(') || is(j, '.')) {
-            if (!j->err) j->l = at;
+            back(j, &at);
             break;
         }
         if (!j->module) fail(j);
@@ -1513,7 +1526,7 @@ again:
             if (j->l.w == W_function) {
                 function_statement(j, async, 1);
             } else {
-                if (!j->err) j->l = at;
+                back(j, &at);
                 if (take_word(j, W_class)) {
                     class(j, 1);
                 } else {
@@ -1551,7 +1564,7 @@ again:
             function_statement(j, 1, list_level);
             goto done;
         }
-        if (!j->err) j->l = at;
+        back(j, &at);
     }
     expression(j);
     semicolon(j);
@@ -1700,15 +1713,6 @@ resolve(js_t *j, map_t *decl, map_t *seen)
 /* ------------------------------------------------------------------ */
 /* new names                                                           */
 
-/* in the order of the source: then "function(e,t,n)" comes up again and again */
-static int
-rank_cmp(const void *a, const void *b)
-{
-    uint32_t x = *(const uint32_t *) a, y = *(const uint32_t *) b;
-
-    return x < y ? -1 : x > y;
-}
-
 /* the k-th name: "e", "t", ... "ee", "te", ... Letters that are frequent in
    any text come first, the rest as other minifiers have it */
 static uint32_t
@@ -1760,8 +1764,9 @@ assign_names(js_t *j, map_t *taken)
             }
             r[n++] = y;
         }
-        qsort(r, n, sizeof(*r), rank_cmp);
-        for (i = k = 0; i < n && !j->err; i++) {
+        /* r[] runs backwards. In the order of the source "function(e,t,n)"
+           comes up again and again */
+        for (i = n, k = 0; i-- > 0 && !j->err; ) {
             uint32_t c;
 
             do {
@@ -1792,8 +1797,6 @@ write_out(js_t *j, size_t *out_n)
     uint32_t i, from = 0;
     size_t   n = j->n;
 
-    uint8_t  syntax = j->syntax;
-
     /* the new names are edits like the others */
     j->syntax = 1;
     for (i = 0; i < j->nuses; i++) {
@@ -1801,7 +1804,7 @@ write_out(js_t *j, size_t *out_n)
         uint32_t     fin = j->syms[u->sym].fin, len = j->names[u->name].len, k = 0;
         char         ins[8];
 
-        if (u->undef && syntax && j->syms[u->sym].scope == NONE) { edit(j, u->pos, len, "void 0"); continue; }
+        if (u->undef && j->syms[u->sym].scope == NONE) { edit(j, u->pos, len, "void 0"); continue; }
         if (!j->syms[u->sym].renamed) continue;
         if (u->shorthand) ins[k++] = ':';
         for (; fin; fin >>= 8) ins[k++] = (char) fin;
@@ -1849,10 +1852,7 @@ flick_js_rewrite(const uint8_t *s, size_t n, int what, size_t *out_n)
     if (!j.err) {
         j.scopes[0].parent = NONE;
         next(&j);
-        while (!j.err && !is(&j, T_EOF)) {
-            statement(&j, 1);
-            if (!j.err && s[j.l.before - 1] == '}') join_lines(&j);
-        }
+        statements(&j, T_EOF);
     }
     if (!j.err) resolve(&j, &decl, &seen);
     if (!j.err && (what & FLICK_JS_RENAME)) assign_names(&j, &taken);

@@ -3,8 +3,9 @@
  *
  * A thin shell around the streaming core in ../src/flick.c: every in-memory
  * buffer of the response body is fed through flick_feed() into one output
- * buffer of flick_bound() bytes. Nothing but an unfinished tag is ever held
- * back, so flushes and slow upstreams keep streaming.
+ * buffer of flick_bound() bytes. Only an unfinished tag is held back, and a
+ * script where js_rename or js_syntax is on, so flushes and slow upstreams
+ * keep streaming.
  */
 #include <ngx_config.h>
 #include <ngx_core.h>
@@ -13,14 +14,14 @@
 #include "flick.h"
 
 enum {
-#define X(id, f) FLICKSCHUSTEREI_FEAT_##id,
+#define X(id, f, lv) FLICKSCHUSTEREI_FEAT_##id,
     FLICK_FEATURES(X)
 #undef X
     FLICKSCHUSTEREI_NFEAT
 };
 
 static const uint32_t  ngx_http_flickschusterei_feature_bits[FLICKSCHUSTEREI_NFEAT] = {
-#define X(id, f) f,
+#define X(id, f, lv) f,
     FLICK_FEATURES(X)
 #undef X
 };
@@ -64,26 +65,22 @@ static char *ngx_http_flickschusterei_keep(ngx_conf_t *cf, ngx_command_t *cmd,
     void *conf);
 
 
+#define X(name, v) { ngx_string(#name), v },
 static ngx_conf_enum_t  ngx_http_flickschusterei_level[] = {
-    { ngx_string("safe"), FLICK_LEVEL_SAFE },
-    { ngx_string("standard"), FLICK_LEVEL_STANDARD },
-    { ngx_string("max"), FLICK_LEVEL_MAX },
+    FLICK_LEVELS(X)
     { ngx_null_string, 0 }
 };
 
 static ngx_conf_enum_t  ngx_http_flickschusterei_whitespace[] = {
-    { ngx_string("off"), FLICK_WS_OFF },
-    { ngx_string("collapse"), FLICK_WS_COLLAPSE },
-    { ngx_string("aggressive"), FLICK_WS_AGGRESSIVE },
+    FLICK_WS_MODES(X)
     { ngx_null_string, 0 }
 };
 
 static ngx_conf_enum_t  ngx_http_flickschusterei_comments[] = {
-    { ngx_string("keep"), FLICK_COMMENTS_KEEP },
-    { ngx_string("safe"), FLICK_COMMENTS_SAFE },
-    { ngx_string("all"), FLICK_COMMENTS_ALL },
+    FLICK_COMMENT_MODES(X)
     { ngx_null_string, 0 }
 };
+#undef X
 
 #define FLICKSCHUSTEREI_CTX                                                        \
     NGX_HTTP_MAIN_CONF|NGX_HTTP_SRV_CONF|NGX_HTTP_LOC_CONF|NGX_HTTP_LIF_CONF
@@ -153,7 +150,7 @@ static ngx_command_t  ngx_http_flickschusterei_commands[] = {
       offsetof(ngx_http_flickschusterei_conf_t, bypass),
       NULL },
 
-#define X(id, f)                                                              \
+#define X(id, f, lv)                                                          \
     { ngx_string("flickschusterei_" #id),                                          \
       FLICKSCHUSTEREI_CTX|NGX_CONF_FLAG,                                           \
       ngx_conf_set_flag_slot,                                                 \
@@ -511,10 +508,10 @@ ngx_http_flickschusterei_keep(ngx_conf_t *cf, ngx_command_t *cmd, void *conf)
     value = cf->args->elts;
 
     for (i = 1; i < cf->args->nelts; i++) {
-        if (value[i].len == 0 || value[i].len > 32) {
+        if (value[i].len == 0 || value[i].len > FLICK_KEEP_LEN) {
             ngx_conf_log_error(NGX_LOG_EMERG, cf, 0,
                                "flickschusterei_keep_comment prefix \"%V\" must be "
-                               "1 to 32 bytes long", &value[i]);
+                               "1 to %d bytes long", &value[i], FLICK_KEEP_LEN);
             return NGX_CONF_ERROR;
         }
 
@@ -574,8 +571,8 @@ ngx_http_flickschusterei_merge_conf(ngx_conf_t *cf, void *parent, void *child)
 
     ngx_conf_merge_value(conf->enable, prev->enable, 0);
     ngx_conf_merge_uint_value(conf->level, prev->level, FLICK_LEVEL_SAFE);
-    ngx_conf_merge_size_value(conf->max_tag, prev->max_tag, 256 * 1024);
-    ngx_conf_merge_size_value(conf->max_script, prev->max_script, 1024 * 1024);
+    ngx_conf_merge_size_value(conf->max_tag, prev->max_tag, FLICK_MAX_TAG);
+    ngx_conf_merge_size_value(conf->max_script, prev->max_script, FLICK_MAX_SCRIPT);
 
     if (conf->keep == NULL) {
         conf->keep = prev->keep;

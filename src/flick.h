@@ -36,14 +36,18 @@ extern "C" {
  *   safe      comments and repeated whitespace in text; tags, scripts and
  *             styles stay as they are, byte for byte
  *   standard  whatever leaves valid HTML and the same DOM
- *   max       also whitespace next to blocks, `lenient`, `js_rewrite`,
- *             the other
- *             js_* and the svg_* features
+ *   max       also whitespace next to blocks, `lenient`, `js_rewrite`, the
+ *             other js_* and the svg_* features
  */
 #define FLICK_LEVEL_NONE     0
 #define FLICK_LEVEL_SAFE     1  /* the default */
 #define FLICK_LEVEL_STANDARD 2
 #define FLICK_LEVEL_MAX      3
+
+/* the names of these values in directives and options */
+#define FLICK_LEVELS(X) X(safe, FLICK_LEVEL_SAFE) X(standard, FLICK_LEVEL_STANDARD) X(max, FLICK_LEVEL_MAX)
+#define FLICK_WS_MODES(X) X(off, FLICK_WS_OFF) X(collapse, FLICK_WS_COLLAPSE) X(aggressive, FLICK_WS_AGGRESSIVE)
+#define FLICK_COMMENT_MODES(X) X(keep, FLICK_COMMENTS_KEEP) X(safe, FLICK_COMMENTS_SAFE) X(all, FLICK_COMMENTS_ALL)
 
 /* feature flags */
 #define FLICK_F_ATTR_QUOTES   0x0001u /* class="a" -> class=a */
@@ -78,41 +82,43 @@ extern "C" {
 #define FLICK_F_JS_RENAME  0x8000000u /* shorter names for local variables; buffers the script */
 #define FLICK_F_JS_SYNTAX  0x10000000u /* "{a;}" -> "a", true -> !0; buffers the script */
 
-/* the names that directives and options are made of */
+/* the names that directives and options are made of, and the lowest level
+   that has the feature; 0 if none has it */
 #define FLICK_FEATURES(X) \
-    X(attr_quotes, FLICK_F_ATTR_QUOTES) \
-    X(attr_empty, FLICK_F_ATTR_EMPTY) \
-    X(attr_bool, FLICK_F_ATTR_BOOL) \
-    X(attr_default, FLICK_F_ATTR_DEFAULT) \
-    X(attr_class, FLICK_F_ATTR_CLASS) \
-    X(attr_css, FLICK_F_ATTR_CSS) \
-    X(attr_js, FLICK_F_ATTR_JS) \
-    X(self_close, FLICK_F_SELF_CLOSE) \
-    X(end_tags, FLICK_F_END_TAGS) \
-    X(start_tags, FLICK_F_START_TAGS) \
-    X(css, FLICK_F_CSS) \
-    X(js, FLICK_F_JS) \
-    X(json, FLICK_F_JSON) \
-    X(keep_newlines, FLICK_F_KEEP_NEWLINES) \
-    X(keep_bang_comments, FLICK_F_KEEP_BANG) \
-    X(control_comments, FLICK_F_CONTROL) \
-    X(sort_attrs, FLICK_F_SORT_ATTRS) \
-    X(sort_class, FLICK_F_SORT_CLASS) \
-    X(lowercase, FLICK_F_LOWERCASE) \
-    X(attr_entities, FLICK_F_ATTR_ENTITIES) \
-    X(entities, FLICK_F_ENTITIES) \
-    X(lenient, FLICK_F_LENIENT) \
-    X(js_rewrite, FLICK_F_JS_REWRITE) \
-    X(svg_path, FLICK_F_SVG_PATH) \
-    X(svg_xmlns, FLICK_F_SVG_XMLNS) \
-    X(svg_close, FLICK_F_SVG_CLOSE) \
-    X(js_quotes, FLICK_F_JS_QUOTES) \
-    X(js_rename, FLICK_F_JS_RENAME) \
-    X(js_syntax, FLICK_F_JS_SYNTAX)
+    X(attr_quotes, FLICK_F_ATTR_QUOTES, FLICK_LEVEL_STANDARD) \
+    X(attr_empty, FLICK_F_ATTR_EMPTY, FLICK_LEVEL_STANDARD) \
+    X(attr_bool, FLICK_F_ATTR_BOOL, FLICK_LEVEL_STANDARD) \
+    X(attr_default, FLICK_F_ATTR_DEFAULT, FLICK_LEVEL_STANDARD) \
+    X(attr_class, FLICK_F_ATTR_CLASS, FLICK_LEVEL_STANDARD) \
+    X(attr_css, FLICK_F_ATTR_CSS, FLICK_LEVEL_STANDARD) \
+    X(attr_js, FLICK_F_ATTR_JS, FLICK_LEVEL_STANDARD) \
+    X(self_close, FLICK_F_SELF_CLOSE, FLICK_LEVEL_STANDARD) \
+    X(end_tags, FLICK_F_END_TAGS, FLICK_LEVEL_STANDARD) \
+    X(start_tags, FLICK_F_START_TAGS, FLICK_LEVEL_STANDARD) \
+    X(css, FLICK_F_CSS, FLICK_LEVEL_STANDARD) \
+    X(js, FLICK_F_JS, FLICK_LEVEL_STANDARD) \
+    X(json, FLICK_F_JSON, FLICK_LEVEL_STANDARD) \
+    X(keep_newlines, FLICK_F_KEEP_NEWLINES, 0) \
+    X(keep_bang_comments, FLICK_F_KEEP_BANG, 0) \
+    X(control_comments, FLICK_F_CONTROL, FLICK_LEVEL_SAFE) \
+    X(sort_attrs, FLICK_F_SORT_ATTRS, FLICK_LEVEL_STANDARD) \
+    X(sort_class, FLICK_F_SORT_CLASS, 0) \
+    X(lowercase, FLICK_F_LOWERCASE, FLICK_LEVEL_STANDARD) \
+    X(attr_entities, FLICK_F_ATTR_ENTITIES, FLICK_LEVEL_STANDARD) \
+    X(entities, FLICK_F_ENTITIES, FLICK_LEVEL_STANDARD) \
+    X(lenient, FLICK_F_LENIENT, FLICK_LEVEL_MAX) \
+    X(js_rewrite, FLICK_F_JS_REWRITE, FLICK_LEVEL_MAX) \
+    X(svg_path, FLICK_F_SVG_PATH, FLICK_LEVEL_MAX) \
+    X(svg_xmlns, FLICK_F_SVG_XMLNS, FLICK_LEVEL_MAX) \
+    X(svg_close, FLICK_F_SVG_CLOSE, FLICK_LEVEL_MAX) \
+    X(js_quotes, FLICK_F_JS_QUOTES, FLICK_LEVEL_MAX) \
+    X(js_rename, FLICK_F_JS_RENAME, FLICK_LEVEL_MAX) \
+    X(js_syntax, FLICK_F_JS_SYNTAX, FLICK_LEVEL_MAX)
 
-#define FLICK_F_TAG_MASK      0x3bf00ffu
-
-#define FLICK_MAX_KEEP 8
+#define FLICK_MAX_KEEP   8                /* prefixes of comments to keep */
+#define FLICK_KEEP_LEN   40               /* and the longest of them */
+#define FLICK_MAX_TAG    (256 * 1024)     /* the defaults of max_tag */
+#define FLICK_MAX_SCRIPT (1024 * 1024)    /* and of max_script */
 
 typedef struct {
     uint32_t    flags;

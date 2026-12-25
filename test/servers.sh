@@ -7,11 +7,11 @@ exec docker run --rm -i -v "$PWD":/src:ro debian:stable-slim sh -s <<'IN'
 set -e
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq >/dev/null; apt-get install -y -qq gcc make libpcre2-dev zlib1g-dev curl ca-certificates apache2-dev apache2 >/dev/null 2>&1
-mkdir -p /w/p && cd /w/p && cp -r /src/src /src/tools /src/nginx /src/apache .
+mkdir -p /w/p && cd /w/p && cp -r /src/Makefile /src/src /src/tools /src/nginx /src/apache .
 mkdir test && cp /src/test/cli.sh test/
-(gcc -O2 -Wall -Wextra -o /w/flick src/flick.c src/flick_js.c src/flick_dsp.c src/aarch64/flick_neon.S tools/flickschusterei.c && sh test/cli.sh /w/flick && touch /w/cli.ok
- gcc -O2 -o /w/checkasm src/flick.c src/flick_js.c src/flick_dsp.c src/aarch64/flick_neon.S tools/checkasm.c; /w/checkasm
- for f in /src/test/corpus/*.html; do a=$(/w/flick -l max $f | md5sum); b=$(/w/flick -l max --cpu c --chunk 4096 $f | md5sum); [ "$a" = "$b" ] || echo MISMATCH $f; done; echo "linux aarch64 heise: $(/w/flick -l max /src/test/corpus/heise.html | md5sum)") &
+(make -s CC=gcc build/flickschusterei build/checkasm-bench && cp build/flickschusterei /w/flick && sh test/cli.sh /w/flick && touch /w/cli.ok
+ build/checkasm-bench
+ for f in /src/test/corpus/*.html; do a=$(/w/flick -l max $f | md5sum); b=$(/w/flick -l max --cpu c --chunk 4096 $f | md5sum); [ "$a" = "$b" ] || echo MISMATCH $f; done; echo "linux heise: $(/w/flick -l max /src/test/corpus/heise.html | md5sum)") &
 (sh apache/build.sh $(which apxs2 || which apxs) > /w/ap.log 2>&1 && echo "apache built" || tail -5 /w/ap.log) &
 cd /w; curl -fsSL https://nginx.org/download/nginx-1.28.0.tar.gz | tar xz; cd nginx-1.28.0
 ./configure --with-compat --with-cc-opt=-O2 --add-dynamic-module=/w/p/nginx --prefix=/w/ngx >/w/c.log 2>&1 || { tail /w/c.log; exit 1; }

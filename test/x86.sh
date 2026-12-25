@@ -16,7 +16,7 @@ mkdir -p /tmp/test
 cd /tmp
 ln -s /src/test/corpus test/corpus
 X="x86_64-linux-gnu-gcc -O2 -static"
-S="src/flick.c src/flick_js.c src/flick_dsp.c src/x86/flick_x86.S"
+S="src/*.c src/*/*.S"
 $X -Wall -Wextra -o flick $S tools/flickschusterei.c & a=$!
 $X -o checkasm $S tools/checkasm.c & b=$!
 $X -o fuzz $S tools/fuzz.c & c=$!

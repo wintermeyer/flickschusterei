@@ -1,11 +1,14 @@
 // What the test scripts share: the binaries and a repeatable random number.
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 export const BIN = new URL('../build/flickschusterei', import.meta.url).pathname;
 export const ASAN = new URL('../build/flickschusterei-asan', import.meta.url).pathname;
+export const CORPUS = new URL('./corpus/', import.meta.url).pathname;
+/** The names of the pages in test/corpus. */
+export const corpus = () => (existsSync(CORPUS) ? readdirSync(CORPUS).filter((f) => f.endsWith('.html')) : []);
 
 const dir = mkdtempSync(join(tmpdir(), 'flick-test-'));
 const exec = (bin, args) => execFileSync(bin, args, {
@@ -29,6 +32,13 @@ export function runAll(bin, args, inputs) {
   names.forEach((f, i) => writeFileSync(f, inputs[i]));
   exec(bin, ['-i', ...args, ...names]);
   return names.map((f) => readFileSync(f, 'utf8'));
+}
+
+/** Scripts as [source, module]: each at level max, and without js_rename and js_syntax. */
+export function minifyScripts(items) {
+  const pages = items.map(([src, module]) => `<script${module ? ' type=module' : ''}>${src}</script>`);
+  return [[], ['--disable', 'js-rename,js-syntax']].map((off) => runAll(BIN, ['--level', 'max', ...off], pages)
+    .map((o) => o.replace(/^<script[^>]*>|<\/script>$/g, '')));
 }
 
 /** Returns rnd(n), a number from 0 to n - 1. */
