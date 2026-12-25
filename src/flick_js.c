@@ -75,8 +75,11 @@ enum { S_BLOCK, S_FUNC, S_BODY, S_CATCH };
 typedef struct {
     uint32_t parent, var;     /* var: the function scope that holds it */
     uint32_t syms, through;   /* lists: declared here; from outside, used here */
+    uint64_t names;           /* a bit is set for each name declared here, see NAME_BIT */
     uint8_t  kind;
 } scope_t;
+
+#define NAME_BIT(n) ((uint64_t) 1 << ((n) & 63))
 
 typedef struct { uint32_t name, scope, from; uint8_t var, fname; } decl_t;
 typedef struct { uint32_t pos, name, scope, sym; uint8_t shorthand, undef; } use_t;
@@ -225,11 +228,16 @@ words_init(js_t *j)
 /* ------------------------------------------------------------------ */
 /* tokens                                                              */
 
+/* letters, digits, '_', '$' and everything outside ASCII, one bit each */
+static const uint32_t ID_BYTE[8] = {
+    0x00000000u, 0x03ff0010u, 0x87fffffeu, 0x07fffffeu,
+    0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu
+};
+
 static int
 id_byte(uint8_t c)
 {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
-           || c == '_' || c == '$' || c >= 0x80;
+    return (int) (ID_BYTE[c >> 5] >> (c & 31) & 1);
 }
 
 /* 1 if a space or line end outside ASCII is among these bytes */
@@ -255,6 +263,26 @@ odd_line(const uint8_t *p, const uint8_t *e)
         if (p[1] == 0x80 && (p[2] | 1) == 0xa9) return 1;
         else p++;
     return 0;
+}
+
+/*
+ * Skips what is only the inside of a string, eight bytes at a time: stops at
+ * or before the first quote c, backslash or control character.
+ */
+static uint32_t
+string_skip(const uint8_t *s, uint32_t p, uint32_t n, uint8_t c)
+{
+    const uint64_t ones = 0x0101010101010101ull, high = 0x80 * ones;
+
+    for (; n - p >= 8; p += 8) {
+        uint64_t x, q, b;
+
+        memcpy(&x, s + p, 8);
+        q = x ^ c * ones;
+        b = x ^ '\\' * ones;
+        if ((((x - 0x20 * ones) & ~x) | ((q - ones) & ~q) | ((b - ones) & ~b)) & high) break;
+    }
+    return p;
 }
 
 static void
@@ -332,7 +360,7 @@ scan(js_t *j)
     }
     switch (c) {
     case '"': case '\'':
-        for (p++; p < n && s[p] != c; p++) {
+        for (p = string_skip(s, p + 1, n, c); p < n && s[p] != c; p++) {
             if (s[p] == '\\') {
                 if (p + 2 < n && s[p + 1] == '\r' && s[p + 2] == '\n') p++;
                 p++;
@@ -407,8 +435,7 @@ next(js_t *j)
     uint32_t from = j->l.p;
 
     scan(j);
-    if (j->l.p > from) spend(j, j->l.p - from);
-    spend(j, 1);
+    spend(j, j->l.p > from ? j->l.p - from + 1 : 1);
 }
 
 /* the token before was a slash where an operand belongs */
@@ -598,6 +625,7 @@ push(js_t *j, int kind)
     j->scopes[j->scope].parent = old;
     j->scopes[j->scope].var = kind == S_BLOCK || kind == S_CATCH ? j->scopes[old].var : j->scope;
     j->scopes[j->scope].syms = j->scopes[j->scope].through = NONE;
+    j->scopes[j->scope].names = 0;
     j->scopes[j->scope].kind = (uint8_t) kind;
     return old;
 }
@@ -1604,6 +1632,18 @@ map_get(js_t *j, const map_t *m, uint32_t a, uint32_t b)
     return m->size && !j->err ? m->a[i].v - 1 : NONE;
 }
 
+/* a table for n pairs; it grows by itself if there are more */
+static void
+map_init(js_t *j, map_t *m, uint32_t n)
+{
+    uint32_t size = 16;
+
+    if (j->err) return;
+    while (size < n * 2) size *= 2;
+    m->a = calloc(size, sizeof(*m->a));
+    if (m->a) m->size = size; else fail(j);
+}
+
 /* 1 if (a, b) is new */
 static int
 map_add(js_t *j, map_t *m, uint32_t a, uint32_t b, uint32_t v)
@@ -1615,7 +1655,7 @@ map_add(js_t *j, map_t *m, uint32_t a, uint32_t b, uint32_t v)
         map_t big;
 
         big.n = m->n;
-        big.size = m->size ? m->size * 2 : 256;
+        big.size = m->size ? m->size * 2 : 64;
         big.a = calloc(big.size, sizeof(*big.a));
         if (!big.a) { fail(j); return 0; }
         for (i = 0; i < m->size && !j->err; i++)
@@ -1662,6 +1702,8 @@ resolve(js_t *j, map_t *decl, map_t *seen)
 {
     uint32_t i, k, y;
 
+    map_init(j, decl, j->ndecls);
+    map_init(j, seen, j->nuses < 32768 ? j->nuses : 32768);
     for (i = 0; i < j->ndecls && !j->err; i++) {
         decl_t *d = &j->decls[i];
 
@@ -1672,6 +1714,7 @@ resolve(js_t *j, map_t *decl, map_t *seen)
         j->syms[y].fname = d->fname;
         j->syms[y].next = j->scopes[d->scope].syms;
         j->scopes[d->scope].syms = y;
+        j->scopes[d->scope].names |= NAME_BIT(d->name);
     }
     for (i = 0; i < j->ndecls && !j->err; i++) {
         decl_t *d = &j->decls[i];
@@ -1689,6 +1732,7 @@ resolve(js_t *j, map_t *decl, map_t *seen)
         use_t *u = &j->uses[i];
 
         for (k = u->scope; k != NONE && !j->err; k = j->scopes[k].parent, spend(j, 1)) {
+            if (!(j->scopes[k].names & NAME_BIT(u->name))) continue;   /* most of the time */
             u->sym = map_get(j, decl, k, u->name);
             if (u->sym != NONE) break;
         }
@@ -1790,34 +1834,51 @@ edit_cmp(const void *a, const void *b)
     return (x->del > y->del) - (x->del < y->del);
 }
 
+/* what a use of a variable turns into; 0 if it stays */
+static int
+use_edit(const js_t *j, const use_t *u, edit_t *e)
+{
+    uint32_t fin = j->syms[u->sym].fin, len = j->names[u->name].len;
+
+    e->pos = u->pos;
+    e->del = len;
+    e->n = 0;
+    if (u->undef && j->syms[u->sym].scope == NONE) {
+        memcpy(e->ins, "void 0", e->n = 6);
+        return 1;
+    }
+    if (!j->syms[u->sym].renamed) return 0;
+    if (u->shorthand) {
+        e->pos += len;
+        e->del = 0;
+        e->ins[e->n++] = ':';
+    }
+    for (; fin; fin >>= 8) e->ins[e->n++] = (char) fin;
+    return 1;
+}
+
 static uint8_t *
 write_out(js_t *j, size_t *out_n)
 {
     uint8_t *b, *o;
-    uint32_t i, from = 0;
+    uint32_t i, k, from = 0;
     size_t   n = j->n;
+    edit_t   u;
+    int      have;
 
-    /* the new names are edits like the others */
-    j->syntax = 1;
-    for (i = 0; i < j->nuses; i++) {
-        const use_t *u = &j->uses[i];
-        uint32_t     fin = j->syms[u->sym].fin, len = j->names[u->name].len, k = 0;
-        char         ins[8];
-
-        if (u->undef && j->syms[u->sym].scope == NONE) { edit(j, u->pos, len, "void 0"); continue; }
-        if (!j->syms[u->sym].renamed) continue;
-        if (u->shorthand) ins[k++] = ':';
-        for (; fin; fin >>= 8) ins[k++] = (char) fin;
-        ins[k] = 0;
-        edit(j, u->shorthand ? u->pos + len : u->pos, u->shorthand ? 0 : len, ins);
-    }
-    if (j->err || !j->nedits) return NULL;
-    qsort(j->edits, j->nedits, sizeof(*j->edits), edit_cmp);
+    /* the names come in the order of the source, only the others need sorting */
+    if (j->nedits) qsort(j->edits, j->nedits, sizeof(*j->edits), edit_cmp);
     for (i = 0; i < j->nedits; i++) n = n - j->edits[i].del + j->edits[i].n;
+    for (k = 0; k < j->nuses; k++)
+        if (use_edit(j, &j->uses[k], &u)) n = n - u.del + u.n;
     if (n >= j->n || !(b = malloc(n + 1))) return NULL;
-    for (o = b, i = 0; i < j->nedits; i++) {
-        const edit_t *e = &j->edits[i];
+    for (o = b, i = k = 0, have = 0; ; ) {
+        const edit_t *e;
 
+        while (!have && k < j->nuses) have = use_edit(j, &j->uses[k++], &u);
+        if (i < j->nedits && (!have || edit_cmp(&j->edits[i], &u) <= 0)) e = &j->edits[i++];
+        else if (have) { e = &u; have = 0; }
+        else break;
         if (e->pos < from) { free(b); return NULL; }   /* cannot happen */
         memcpy(o, j->s + from, e->pos - from);
         o += e->pos - from;

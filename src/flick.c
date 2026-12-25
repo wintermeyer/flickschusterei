@@ -60,7 +60,7 @@ static uint8_t JNEXT[256]; /* a newline before this char never triggers ASI */
 static int g_init;
 static unsigned g_cpu;
 static flick_set CLS_ATTR;
-static flick_set SET_DQ, SET_SQ, SET_TPL, SET_JSON, SET_AMP, SET_TEXT; /* these end a run inside a string */
+static flick_set SET_DQ, SET_SQ, SET_TPL, SET_JSON, SET_QUOTES, SET_TEXT; /* these end a run inside a string */
 static flick_set SET_CSS;    /* what css_feed() has to look at one by one */
 
 /* what an attribute value contains, found in one pass (flick_dsp.attr_span) */
@@ -126,7 +126,7 @@ flick_global_init(void)
     flick_set_init(&SET_DQ, "\"\\\n\r\f");
     flick_set_init(&SET_SQ, "'\\\n\r\f");
     flick_set_init(&SET_TPL, "`\\$");
-    flick_set_init(&SET_AMP, "&");
+    flick_set_init(&SET_QUOTES, "\"'\\");
     flick_set_init(&SET_TEXT, "<&");
     flick_set_init(&SET_JSON, "\"\\");
     flick_set_init(&SET_CSS, " \t\n\r\f/;\"'\\(");
@@ -722,16 +722,28 @@ js_str_put(const uint8_t *v, const uint8_t *e, str_esc *esc, uint8_t *o)
     size_t         dq = 0, sq = 0;
     uint8_t        q;
 
-    for (p = v; p < e; p++) {
-        if (*p == '\\') p++;
-        dq += *p == '"';
-        sq += *p == '\'';
+    if (memchr(v, '\\', (size_t) (e - v))) {
+        for (p = v; p < e; p++) {
+            if (*p == '\\') p++;
+            dq += *p == '"';
+            sq += *p == '\'';
+        }
+    } else {
+        for (p = v; p < e; p++) { dq += *p == '"'; sq += *p == '\''; }
     }
     q = dq <= sq ? '"' : '\'';
     *o++ = esc->prev = q;
     for (p = v; p < e; ) {
-        uint8_t c = *p;
+        uint8_t c;
 
+        if (!esc->held) {
+            size_t n = flick_dsp.copy_until(o, p, (size_t) (e - p), &SET_QUOTES);
+
+            o += n; p += n;
+            esc_note(esc, o, n);
+            if (p == e) break;
+        }
+        c = *p;
         if (c == '\\' && (p[1] == '"' || p[1] == '\'')) {
             c = *++p;
         } else if (c == '\\') {
@@ -2883,15 +2895,11 @@ svg_numbers(const uint8_t *v, size_t len, uint8_t *dst, int points, uint8_t sep)
             *o++ = '0';
             glue = 1;
         } else {
-            if (neg) *o++ = '-';
-            else if (glue == 3 ? gap : glue && (i0 < i1 || glue == 1)) *o++ = sep;
-            while (i0 < i1) *o++ = *i0++;
-            glue = 1;
-            if (f0 < f1) {
-                *o++ = '.';
-                while (f0 < f1) *o++ = *f0++;
-                glue = 2;
-            }
+            /* what is left of the number is one piece of the input */
+            *o = neg ? '-' : sep;
+            o += neg || (glue == 3 ? gap : glue && (i0 < i1 || glue == 1));
+            glue = f0 < f1 ? 2 : 1;
+            o = put(o, i0, (size_t) ((f0 < f1 ? f1 : i1) - i0), end);
         }
         if (++n == want) { n = 0; sets = 1; }
     }
@@ -2942,8 +2950,6 @@ start_tag(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po)
         while (q < end && !(T[*q] & T_ATTREND)) q++;
         if (UNLIKELY(q == end)) { s->fs = F_ATTR_NAME; return NULL; }
         a->n1 = q;
-        a->k = name_load(a->n0, (size_t) (q - a->n0), end);
-        a->rank = bswap64(a->k.k0);
         a->cls = 0;
         a->has_val = 0;
         a->quote = 0;
@@ -2999,11 +3005,16 @@ start_tag(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po)
     }
     t0 = o;
 
+    /* the attributes of a tag that stays as it is matter only here */
+    if (raw && id != E_script && id != E_style) goto verbatim;
+
     /* classify attributes; some decide the fate of the element's content */
     for (i = 0; i < nat; i++) {
         attr_t *a = &at[i];
 
         order[i] = (uint8_t) i;
+        a->k = name_load(a->n0, (size_t) (a->n1 - a->n0), end);
+        a->rank = bswap64(a->k.k0);
         a->kind = (uint8_t) attr_kind(a->k, a->n0, (size_t) (a->n1 - a->n0));
         if (UNLIKELY(a->cls & C_LT) && has_noscript_end(a->v0, (size_t) (a->v1 - a->v0))) raw = 1;
         if (a->kind == A_XMLNS) {
@@ -3040,6 +3051,7 @@ start_tag(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po)
     if (overflow) { raw = 1; stype = ST_OTHER; css_ok = 0; }
 
     if (UNLIKELY(raw)) {
+    verbatim:
         memcpy(o, p, (size_t) (q - p));
         o += q - p;
         goto effects;
@@ -3508,6 +3520,11 @@ script_end(flick *s, uint8_t *o)
     if (!b) return script_flush(s, o);
     s->raw_kind = R_JS;
     s->script_len = 0;
+    if (s->script_cap > 65536) {   /* not until the end of a slow response */
+        free(s->script);
+        s->script = NULL;
+        s->script_cap = 0;
+    }
     o = js_feed(&s->js, b, b + n, o);
     free(b);
     return o;
