@@ -1,6 +1,8 @@
 #!/bin/sh
 # Download real pages to test against. They are third-party content and stay
-# out of the repository (test/corpus is git-ignored).
+# out of the repository (test/corpus is git-ignored). nytimes.com turns scripts
+# away, so that page comes from the Internet Archive; id_ asks for the bytes as
+# the server sent them.
 set -u
 cd "$(dirname "$0")" && mkdir -p corpus && cd corpus
 while read -r name url; do
@@ -38,5 +40,6 @@ python https://docs.python.org/3/library/re.html
 angular https://angular.dev/overview
 astro https://astro.build/
 gov https://www.bundesregierung.de/breg-de
+nyt https://web.archive.org/web/20261103143613id_/https://www.nytimes.com/
 LIST
 ls -l | wc -l

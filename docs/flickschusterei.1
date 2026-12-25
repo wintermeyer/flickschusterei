@@ -1,0 +1,122 @@
+.TH FLICKSCHUSTEREI 1 2026-12-25 "flickschusterei 0.1.0" "User Commands"
+.SH NAME
+flickschusterei \- minify HTML files or a pipe
+.SH SYNOPSIS
+.B flickschusterei
+.RI [ OPTION ]... " [" FILE ]
+.br
+.B flickschusterei \-i
+.RI [ OPTION ]... " FILE" ...
+.br
+.B flickschusterei \-ri
+.RI [ OPTION ]... " DIRECTORY" ...
+.SH DESCRIPTION
+Removes from HTML what a browser does not need: comments, spare whitespace,
+quotes, optional tags.
+Inline CSS, JavaScript and JSON are minified too; nothing is renamed.
+.PP
+With no
+.IR FILE ,
+or when it is
+.BR \- ,
+standard input is read.
+The result goes to standard output.
+Input from a pipe is passed on as it arrives, and memory use does not grow with
+the size of the document.
+.SH OPTIONS
+.TP
+.BR \-i ", " \-\-in\-place [ =\fISUFFIX\fR ]
+Replace the files.
+Each one is swapped in a single step and keeps its mode; a file that would not
+change is not touched.
+With a
+.I SUFFIX
+(long form only) the original stays as
+.IR FILESUFFIX .
+A hard link to the file keeps the old content.
+.TP
+.BR \-o ", " \-\-output =\fIFILE\fR
+Write to
+.IR FILE ,
+which may be the input file.
+.TP
+.BR \-r ", " \-\-recursive
+Take all
+.I .html
+and
+.I .htm
+files below the directories.
+Needs
+.B \-i
+or
+.BR \-n .
+Symbolic links inside are not followed.
+.TP
+.BR \-n ", " \-\-dry\-run
+Write nothing, only show what would be saved.
+.TP
+.BR \-v ", " \-\-verbose
+Show the sizes on standard error.
+.TP
+.BR \-w ", " \-\-whitespace =\fIMODE\fR
+.B aggressive
+(default) drops whitespace between block elements,
+.B collapse
+keeps one space everywhere,
+.B off
+keeps all of it.
+.TP
+.BR \-c ", " \-\-comments =\fIMODE\fR
+.B safe
+(default) keeps conditional comments and the markers that React, Vue and
+Svelte need,
+.B all
+removes every comment,
+.B keep
+none.
+.TP
+.BR \-\-keep\-comment =\fITEXT\fR
+Keep comments that start with
+.IR TEXT .
+.TP
+.BR \-\-enable =\fIFEATURE\fR ", " \-\-disable =\fIFEATURE\fR
+Switch a single feature.
+.B \-\-help
+lists them.
+.TP
+.B \-\-none
+Start with everything off.
+.TP
+.BR \-\-max\-tag =\fIBYTES\fR
+Leave tags longer than this alone (default 262144).
+.TP
+.BR \-h ", " \-\-help
+Show a summary, including the options for benchmarks.
+.TP
+.BR \-V ", " \-\-version
+Show the version.
+.SH EXIT STATUS
+.B 0
+if all is well,
+.B 1
+if a file could not be read or written (the others are still done),
+.B 2
+for wrong usage.
+.SH EXAMPLES
+.nf
+flickschusterei index.html > index.min.html
+curl \-s https://example.com/ | flickschusterei | gzip > page.html.gz
+flickschusterei \-rn public/
+flickschusterei \-riv public/
+flickschusterei \-\-in\-place=.orig index.html
+.fi
+.SH NOTES
+Input is HTML in UTF-8 or another encoding that contains ASCII.
+UTF-16 is refused.
+XHTML is not HTML; do not feed it files that an XML parser will read.
+.PP
+The output leans on the error recovery that the HTML standard prescribes, so a
+validator will complain.
+Use
+.B \-\-disable=lenient
+for output that validates as well as the input did.

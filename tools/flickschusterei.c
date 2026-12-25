@@ -1,101 +1,438 @@
-/* flick command line tool: minify a file or stdin, mainly for tests and benchmarks. */
-#define _POSIX_C_SOURCE 200809L
+/*
+ * flickschusterei: minify HTML files or a pipe. docs/flickschusterei.1 is the
+ * manual. The options at the end of --help serve the tests and benchmarks.
+ */
+#define _GNU_SOURCE
+#define _DARWIN_C_SOURCE
 #include "../src/flick.h"
 #include "../src/flick_dsp.h"
 
+#include <errno.h>
+#include <fcntl.h>
+#include <ftw.h>
+#include <getopt.h>
+#include <signal.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
+
+#define PROG  "flickschusterei"
+#define CHUNK 65536
+
+enum { EX_FILE = 1, EX_ARGS = 2 };
+
+/* on the command line with '-' for '_' */
+static const struct { const char *name; uint32_t flag; } FEATURES[] = {
+#define X(id, f) { #id, f },
+    FLICK_FEATURES(X)
+#undef X
+};
+#define NFEATURES (sizeof(FEATURES) / sizeof(FEATURES[0]))
+
+static struct {
+    flick_cfg   cfg;
+    const char *output;    /* -o */
+    const char *suffix;    /* of the backup, with -i */
+    size_t      chunk;
+    int         in_place, recursive, dry_run, verbose;
+} opt;
+
+typedef struct { size_t in, out; } sizes;
+
+/* the file being written, removed again if a signal ends the program */
+static char *volatile tmp_name;
 
 static void
-usage(void)
+complain(const char *fmt, ...)
 {
+    va_list ap;
+
+    fputs(PROG ": ", stderr);
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fputc('\n', stderr);
+}
+
+static void
+bad_usage(const char *fmt, const char *arg)
+{
+    complain(fmt, arg);
+    fputs("Try '" PROG " --help' for more information.\n", stderr);
+    exit(EX_ARGS);
+}
+
+static void *
+need(void *p)
+{
+    if (!p) { complain("out of memory"); exit(EX_FILE); }
+    return p;
+}
+
+static void
+help(void)
+{
+    const char *c;
+    size_t      i, col = 0;
+
     fputs(
-        "usage: flickschusterei [options] [file]\n"
-        "  --whitespace off|collapse|aggressive\n"
-        "  --comments keep|safe|all\n"
-        "  --keep-comment PREFIX     always keep comments starting with PREFIX\n"
-        "  --enable NAME / --disable NAME\n"
-        "      attr-quotes attr-empty attr-bool attr-default attr-class attr-css\n"
-        "      attr-js self-close end-tags start-tags css js json keep-newlines\n"
-        "      keep-bang control sort-attrs sort-class lowercase attr-entities\n"
-        "      entities lenient\n"
-        "  --none                    start from everything disabled\n"
-        "  --max-tag BYTES\n"
-        "  --chunk BYTES             feed the input in pieces of this size\n"
-        "  --bench N file...         time N rounds over the files, print the fastest pass of each\n"
-        "  --cpu c|ssse3|avx2|neon|auto   kernels to use (default auto)\n"
-        "  --cpus                    list what this CPU offers\n",
-        stderr);
-    exit(2);
+        "Usage: " PROG " [OPTION]... [FILE]\n"
+        "  or:  " PROG " -i [OPTION]... FILE...\n"
+        "  or:  " PROG " -ri [OPTION]... DIRECTORY...\n"
+        "Minify HTML. With no FILE, or when FILE is -, read standard input.\n"
+        "The result goes to standard output unless -i or -o is given.\n\n"
+        "  -i, --in-place[=SUFFIX]  replace the files; keep a backup if SUFFIX is given\n"
+        "  -o, --output=FILE        write to FILE, which may be the input file\n"
+        "  -r, --recursive          take all .html and .htm files below a directory\n"
+        "  -n, --dry-run            write nothing, show what would be saved\n"
+        "  -v, --verbose            show the sizes on standard error\n"
+        "  -h, --help               show this help\n"
+        "  -V, --version            show the version\n\n"
+        "What to remove:\n"
+        "  -w, --whitespace=MODE    off, collapse or aggressive (default)\n"
+        "  -c, --comments=MODE      keep, safe (default) or all\n"
+        "      --keep-comment=TEXT  keep comments that start with TEXT\n"
+        "      --enable=FEATURE     switch a feature on\n"
+        "      --disable=FEATURE    switch a feature off\n"
+        "      --none               start with everything off\n"
+        "      --max-tag=BYTES      leave longer tags alone (default 262144)\n\n"
+        "Features, all on except sort-class, keep-newlines and keep-bang-comments:\n ", stdout);
+    for (i = 0; i < NFEATURES; i++) {
+        size_t n = strlen(FEATURES[i].name) + 1;
+
+        if (col + n > 76) { fputs("\n ", stdout); col = 0; }
+        putchar(' ');
+        for (c = FEATURES[i].name; *c; c++) putchar(*c == '_' ? '-' : *c);
+        col += n;
+    }
+    fputs("\n\n"
+        "For tests and benchmarks:\n"
+        "      --chunk=BYTES        feed the input in pieces of this size\n"
+        "      --bench=N            time N rounds over the files, print the fastest\n"
+        "      --cpu=NAME           c, ssse3, avx2, neon or auto\n"
+        "      --cpus               list the kernels this CPU can use\n\n"
+        "Exit status: 0 if all is well, 1 if a file failed, 2 for wrong usage.\n", stdout);
 }
 
 static uint32_t
-flag(const char *n)
+feature(const char *name)
 {
-    static const struct { const char *n; uint32_t f; } t[] = {
-        { "attr-quotes", FLICK_F_ATTR_QUOTES }, { "attr-empty", FLICK_F_ATTR_EMPTY },
-        { "attr-bool", FLICK_F_ATTR_BOOL }, { "attr-default", FLICK_F_ATTR_DEFAULT },
-        { "attr-class", FLICK_F_ATTR_CLASS }, { "attr-css", FLICK_F_ATTR_CSS },
-        { "attr-js", FLICK_F_ATTR_JS }, { "self-close", FLICK_F_SELF_CLOSE },
-        { "end-tags", FLICK_F_END_TAGS }, { "start-tags", FLICK_F_START_TAGS },
-        { "css", FLICK_F_CSS }, { "js", FLICK_F_JS }, { "json", FLICK_F_JSON },
-        { "keep-newlines", FLICK_F_KEEP_NEWLINES }, { "keep-bang", FLICK_F_KEEP_BANG },
-        { "control", FLICK_F_CONTROL }, { "sort-attrs", FLICK_F_SORT_ATTRS },
-        { "sort-class", FLICK_F_SORT_CLASS }, { "lowercase", FLICK_F_LOWERCASE },
-        { "attr-entities", FLICK_F_ATTR_ENTITIES },
-        { "entities", FLICK_F_ENTITIES }, { "lenient", FLICK_F_LENIENT },
-    };
-    size_t i;
+    size_t i, k;
 
-    for (i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
-        if (!strcmp(t[i].n, n)) return t[i].f;
+    for (i = 0; i < NFEATURES; i++) {
+        const char *f = FEATURES[i].name;
+
+        for (k = 0; f[k] && name[k] == (f[k] == '_' ? '-' : f[k]); k++) { }
+        if (!f[k] && !name[k]) return FEATURES[i].flag;
     }
-    fprintf(stderr, "flickschusterei: unknown feature %s\n", n);
-    exit(2);
+    bad_usage("unknown feature '%s'", name);
+    return 0;
 }
+
+/* the position of arg in a list of names */
+static int
+choice(const char *what, const char *arg, const char *const *names)
+{
+    int i;
+
+    for (i = 0; names[i]; i++)
+        if (!strcmp(names[i], arg)) return i;
+    bad_usage(what, arg);
+    return 0;
+}
+
+static uint32_t
+number(const char *arg)
+{
+    char         *end;
+    unsigned long v;
+
+    errno = 0;
+    v = strtoul(arg, &end, 10);
+    if (*arg < '0' || *arg > '9' || *end || errno || !v || v > 0x7fffffff)
+        bad_usage("'%s' is not a valid number", arg);
+    return (uint32_t) v;
+}
+
+/* 1571327 -> "1,571,327"; the messages are English, and so are the numbers */
+static const char *
+grouped(size_t n, char buf[32])
+{
+    char *p = buf + 31;
+    int   digits = 0;
+
+    *p = 0;
+    do {
+        if (digits && digits % 3 == 0) *--p = ',';
+        *--p = (char) ('0' + n % 10);
+        digits++;
+    } while (n /= 10);
+    return p;
+}
+
+static void
+report(const char *name, sizes z)
+{
+    char a[32], b[32];
+
+    fprintf(stderr, "%s: %s -> %s bytes (%.1f %% smaller)\n", name, grouped(z.in, a),
+            grouped(z.out, b), z.in ? 100.0 * (double) (z.in - z.out) / (double) z.in : 0.0);
+}
+
+/* ------------------------------------------------------------------ */
+/* one document                                                        */
+
+/*
+ * Reads fd to its end and writes the result to out, or nowhere if that is
+ * NULL. Output from a pipe is passed on at once. Every output buffer has
+ * exactly the promised size, so that ASan can check flick_bound().
+ */
+static int
+stream(int fd, const char *name, FILE *out, const char *outname, sizes *z)
+{
+    uint8_t    *in = need(malloc(opt.chunk));
+    flick      *s = need(flick_create(&opt.cfg));
+    struct stat st;
+    int         live = fstat(fd, &st) || !S_ISREG(st.st_mode), ok = 0;
+
+    z->in = z->out = 0;
+    for (;;) {
+        ssize_t  n = read(fd, in, opt.chunk);
+        size_t   w;
+        uint8_t *buf;
+
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            complain("%s: %s", name, strerror(errno));
+            break;
+        }
+        if (!z->in && n >= 2 && ((in[0] == 0xff && in[1] == 0xfe) || (in[0] == 0xfe && in[1] == 0xff))) {
+            complain("%s: UTF-16 is not supported", name);
+            break;
+        }
+        buf = need(malloc(flick_bound(s, (size_t) n)));
+        w = n ? flick_feed(s, in, (size_t) n, buf) : flick_finish(s, buf);
+        z->in += (size_t) n;
+        z->out += w;
+        if (out) {
+            fwrite(buf, 1, w, out);
+            if (live || !n) fflush(out);
+        }
+        free(buf);
+        if (out && ferror(out)) {
+            complain("%s: %s", outname, strerror(errno));
+            break;
+        }
+        if (!n) {
+            ok = !flick_degraded(s);
+            if (!ok) complain("%s: out of memory", name);
+            break;
+        }
+    }
+    flick_destroy(s);
+    free(in);
+    return ok;
+}
+
+static void
+on_signal(int sig)
+{
+    if (tmp_name) unlink(tmp_name);
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+/* attributes may have changed places, so the size alone does not tell */
+static int
+same_content(int a, int b, size_t n)
+{
+    char  *buf = need(malloc(2 * CHUNK));
+    size_t off = 0;
+
+    while (off < n) {
+        ssize_t x = pread(a, buf, CHUNK, (off_t) off);
+
+        if (x <= 0 || pread(b, buf + CHUNK, (size_t) x, (off_t) off) != x
+            || memcmp(buf, buf + CHUNK, (size_t) x)) break;
+        off += (size_t) x;
+    }
+    free(buf);
+    return off >= n;
+}
+
+/* a hard link, so that the file never lacks its name; not every disk has them */
+static int
+make_backup(const char *file)
+{
+    char *bak = need(malloc(strlen(file) + strlen(opt.suffix) + 1));
+    int   ok;
+
+    strcpy(bak, file);
+    strcat(bak, opt.suffix);
+    unlink(bak);
+    ok = !link(file, bak) || !rename(file, bak);
+    if (!ok) complain("%s: %s", bak, strerror(errno));
+    free(bak);
+    return ok;
+}
+
+/* a device or a named pipe: there is nothing to replace */
+static int
+write_to(int fd, const char *name, const char *target, sizes *z)
+{
+    FILE *out = fopen(target, "wb");
+    int   ok = out && stream(fd, name, out, target, z);
+
+    if (!out || (fclose(out) && ok)) {
+        complain("%s: %s", target, strerror(errno));
+        ok = 0;
+    }
+    return ok;
+}
+
+/*
+ * Writes the result next to the target and moves it into place, so that the
+ * target is always either the old or the new file, even if it is the input.
+ * An unchanged file is not touched, which keeps its date for make and rsync.
+ */
+static int
+replace(int fd, const char *name, const char *target, sizes *z)
+{
+    struct stat st, src;
+    int         exists = !stat(target, &st), same = 0, ok, tfd;
+    char       *real, *t;
+    FILE       *out;
+
+    if (exists && !S_ISREG(st.st_mode)) return write_to(fd, name, target, z);
+    if (!exists) {
+        mode_t mask = umask(0);
+
+        umask(mask);
+        st.st_mode = 0666 & ~mask;
+    }
+    /* through a symlink, to the file it points to */
+    real = need(exists ? realpath(target, NULL) : strdup(target));
+    t = need(malloc(strlen(real) + 8));
+    strcpy(t, real);
+    strcat(t, ".XXXXXX");
+    tfd = mkstemp(t);
+    if (tfd < 0) {
+        complain("%s: cannot create a temporary file: %s", target, strerror(errno));
+        free(t);
+        free(real);
+        return 0;
+    }
+    tmp_name = t;
+    out = need(fdopen(tfd, "wb"));
+    ok = stream(fd, name, out, target, z);
+    if (ok && exists) {
+        if (z->in == z->out && !fstat(fd, &src) && src.st_dev == st.st_dev && src.st_ino == st.st_ino)
+            same = same_content(fd, tfd, z->in);
+        /* before the mode, which it can clear bits of; only root may give files away */
+        if (fchown(tfd, st.st_uid, st.st_gid)) errno = 0;
+    }
+    if (ok && fchmod(tfd, st.st_mode & 07777)) {
+        complain("%s: %s", target, strerror(errno));
+        ok = 0;
+    }
+    if (fclose(out) && ok) {
+        complain("%s: %s", target, strerror(errno));
+        ok = 0;
+    }
+    if (ok && !same) {
+        ok = !opt.suffix || make_backup(real);
+        if (ok && rename(t, real)) {
+            complain("%s: %s", target, strerror(errno));
+            ok = 0;
+        }
+    }
+    if (!ok || same) unlink(t);
+    tmp_name = NULL;
+    free(t);
+    free(real);
+    return ok;
+}
+
+static int
+process(const char *file, sizes *z)
+{
+    int         is_stdin = !strcmp(file, "-"), fd, ok;
+    const char *name = is_stdin ? "standard input" : file;
+    struct stat st;
+
+    fd = is_stdin ? STDIN_FILENO : open(file, O_RDONLY);
+    if (fd < 0 || fstat(fd, &st)) { complain("%s: %s", file, strerror(errno)); return 0; }
+    if (S_ISDIR(st.st_mode)) {
+        complain("%s: is a directory (use -r)", name);
+        ok = 0;
+    } else if (opt.in_place && !S_ISREG(st.st_mode)) {
+        complain("%s: not a regular file", name);
+        ok = 0;
+    } else if (opt.dry_run) {
+        ok = stream(fd, name, NULL, NULL, z);
+    } else if (opt.in_place || opt.output) {
+        ok = replace(fd, name, opt.in_place ? file : opt.output, z);
+    } else {
+        ok = stream(fd, name, stdout, "standard output", z);
+    }
+    if (!is_stdin) close(fd);
+    if (ok && opt.verbose) report(name, *z);
+    return ok;
+}
+
+/* ------------------------------------------------------------------ */
+/* the list of files                                                   */
+
+static struct { char **name; size_t n, cap; int failed; } list;
+
+static void
+list_add(const char *name)
+{
+    if (list.n == list.cap) {
+        list.cap = list.cap ? 2 * list.cap : 64;
+        list.name = need(realloc(list.name, list.cap * sizeof(*list.name)));
+    }
+    list.name[list.n++] = need(strdup(name));
+}
+
+static int
+visit(const char *path, const struct stat *st, int type, struct FTW *f)
+{
+    const char *dot = strrchr(path + f->base, '.');
+
+    (void) st;
+    if (type == FTW_DNR || type == FTW_NS) {
+        complain("%s: %s", path, strerror(EACCES));
+        list.failed = 1;
+    } else if (type == FTW_F && dot && (!strcasecmp(dot, ".html") || !strcasecmp(dot, ".htm"))) {
+        list_add(path);
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* benchmark                                                           */
 
 static uint8_t *
 slurp(const char *file, size_t *plen)
 {
-    size_t   len = 0, cap = 1 << 16, n;
-    uint8_t *in = malloc(cap);
-    FILE    *f = (file && strcmp(file, "-")) ? fopen(file, "rb") : stdin;
+    size_t   len = 0, cap = CHUNK, n;
+    uint8_t *in = need(malloc(cap));
+    FILE    *f = fopen(file, "rb");
 
-    if (!f) { perror(file); exit(1); }
+    if (!f) { complain("%s: %s", file, strerror(errno)); exit(EX_FILE); }
     while ((n = fread(in + len, 1, cap - len, f)) > 0) {
         len += n;
-        if (len == cap) in = realloc(in, cap *= 2);
+        if (len == cap) in = need(realloc(in, cap *= 2));
     }
-    if (f != stdin) fclose(f);
+    fclose(f);
     *plen = len;
     return in;
-}
-
-/* one document in exactly sized buffers, which lets ASan check flick_bound() */
-static int
-minify(const flick_cfg *cfg, const uint8_t *in, size_t len, size_t chunk)
-{
-    flick *s = flick_create(cfg);
-    size_t off = 0;
-    int    last = 0;
-
-    while (!last) {
-        size_t   m = len - off < chunk ? len - off : chunk, b, w;
-        uint8_t *x;
-
-        last = m == 0;
-        b = flick_bound(s, m);
-        x = malloc(b);
-        w = last ? flick_finish(s, x) : flick_feed(s, in + off, m, x);
-        if (w > b) { fprintf(stderr, "flickschusterei: bound violated\n"); return 3; }
-        fwrite(x, 1, w, stdout);
-        free(x);
-        off += m;
-    }
-    flick_destroy(s);
-    return 0;
 }
 
 static double
@@ -111,25 +448,25 @@ now(void)
  * The files take turns. Running one page many times in a row would let the
  * branch predictor learn it by heart, which no server gets to do.
  */
-static int
-bench(const flick_cfg *cfg, char **files, int nfiles, size_t chunk, int rounds)
+static void
+bench(char **files, size_t nfiles, uint32_t rounds)
 {
     typedef struct { uint8_t *in; size_t len, out; double best; } doc;
-    doc     *d = calloc((size_t) nfiles, sizeof(*d));
+    doc     *d = need(calloc(nfiles, sizeof(*d)));
     uint8_t *out;
-    size_t   max = 0;
-    int      i, r;
+    size_t   max = 0, i;
+    uint32_t r;
 
     for (i = 0; i < nfiles; i++) {
         d[i].in = slurp(files[i], &d[i].len);
         if (d[i].len > max) max = d[i].len;
     }
-    out = malloc(max + cfg->max_tag + 4096);
+    out = need(malloc(max + opt.cfg.max_tag + 4096));
     for (r = 0; r < rounds; r++) {
         for (i = 0; i < nfiles; i++) {
             double t = now();
-            flick *s = flick_create(cfg);
-            size_t off, o = 0, step = chunk ? chunk : d[i].len;
+            flick *s = need(flick_create(&opt.cfg));
+            size_t off, o = 0, step = opt.chunk;
 
             for (off = 0; off < d[i].len; off += step)
                 o += flick_feed(s, d[i].in + off, d[i].len - off < step ? d[i].len - off : step, out + o);
@@ -142,67 +479,150 @@ bench(const flick_cfg *cfg, char **files, int nfiles, size_t chunk, int rounds)
     }
     for (i = 0; i < nfiles; i++)
         printf("%s: %zu -> %zu bytes, %.2f us\n", files[i], d[i].len, d[i].out, d[i].best * 1e6);
-    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+
+static void
+use_cpu(const char *name)
+{
+    static const char *const names[] = { "c", "ssse3", "avx2", "neon", "auto", NULL };
+    static const unsigned    flags[] = {
+        0, FLICK_CPU_SSSE3, FLICK_CPU_SSSE3 | FLICK_CPU_AVX2, FLICK_CPU_NEON
+    };
+    int i = choice("unknown CPU '%s'", name, names);
+
+    if (i < 4 && flick_set_cpu(flags[i]) != flags[i]) {
+        complain("--cpu=%s is not available here", name);
+        exit(EX_FILE);
+    }
 }
 
 int
 main(int argc, char **argv)
 {
-    flick_cfg     cfg;
-    char      **files;
-    size_t      chunk = 0, len;
-    int         rounds = 0, nfiles = 0, i;
-    uint8_t    *in;
+    /* in the order of FLICK_WS_* and FLICK_COMMENTS_* */
+    static const char *const ws[] = { "off", "collapse", "aggressive", NULL };
+    static const char *const comments[] = { "keep", "safe", "all", NULL };
+    enum { O_KEEP = 256, O_ENABLE, O_DISABLE, O_NONE, O_MAXTAG, O_CHUNK, O_BENCH, O_CPU, O_CPUS };
+    static const struct option longopts[] = {
+        { "in-place", optional_argument, NULL, 'i' }, { "output", required_argument, NULL, 'o' },
+        { "recursive", no_argument, NULL, 'r' }, { "dry-run", no_argument, NULL, 'n' },
+        { "verbose", no_argument, NULL, 'v' }, { "help", no_argument, NULL, 'h' },
+        { "version", no_argument, NULL, 'V' }, { "whitespace", required_argument, NULL, 'w' },
+        { "comments", required_argument, NULL, 'c' }, { "keep-comment", required_argument, NULL, O_KEEP },
+        { "enable", required_argument, NULL, O_ENABLE }, { "disable", required_argument, NULL, O_DISABLE },
+        { "none", no_argument, NULL, O_NONE }, { "max-tag", required_argument, NULL, O_MAXTAG },
+        { "chunk", required_argument, NULL, O_CHUNK }, { "bench", required_argument, NULL, O_BENCH },
+        { "cpu", required_argument, NULL, O_CPU }, { "cpus", no_argument, NULL, O_CPUS },
+        { NULL, 0, NULL, 0 }
+    };
+    static const int signals[] = { SIGINT, SIGTERM, SIGHUP };
+    uint32_t rounds = 0;
+    sizes    total = { 0, 0 };
+    size_t   i;
+    int      c, failed;
 
-    files = calloc((size_t) argc, sizeof(*files));
-    flick_cfg_default(&cfg);
-    for (i = 1; i < argc; i++) {
-        const char *a = argv[i];
-        const char *v = (i + 1 < argc) ? argv[i + 1] : NULL;
+    opt.chunk = CHUNK;
+    flick_cfg_default(&opt.cfg);
+    while ((c = getopt_long(argc, argv, "io:rnvhVw:c:", longopts, NULL)) != -1) {
+        switch (c) {
+        case 'i':
+            /* only the long form has a suffix: "-iv" must not make "*v" backups */
+            opt.in_place = 1;
+            if (optarg && *optarg) opt.suffix = optarg;
+            break;
+        case 'o': opt.output = optarg; break;
+        case 'r': opt.recursive = 1; break;
+        case 'n': opt.dry_run = opt.verbose = 1; break;
+        case 'v': opt.verbose = 1; break;
+        case 'h': help(); goto flush;
+        case 'V': puts(PROG " " FLICK_VERSION); goto flush;
+        case 'w': opt.cfg.whitespace = (uint8_t) choice("unknown whitespace mode '%s'", optarg, ws); break;
+        case 'c': opt.cfg.comments = (uint8_t) choice("unknown comment mode '%s'", optarg, comments); break;
+        case O_KEEP:
+            if (opt.cfg.nkeep == FLICK_MAX_KEEP || strlen(optarg) > 255)
+                bad_usage("--keep-comment=%s: too many or too long", optarg);
+            opt.cfg.keep[opt.cfg.nkeep] = optarg;
+            opt.cfg.keep_len[opt.cfg.nkeep++] = (uint8_t) strlen(optarg);
+            break;
+        case O_ENABLE: opt.cfg.flags |= feature(optarg); break;
+        case O_DISABLE: opt.cfg.flags &= ~feature(optarg); break;
+        case O_NONE:
+            opt.cfg.flags = 0;
+            opt.cfg.whitespace = FLICK_WS_OFF;
+            opt.cfg.comments = FLICK_COMMENTS_KEEP;
+            break;
+        case O_MAXTAG: opt.cfg.max_tag = number(optarg); break;
+        case O_CHUNK: opt.chunk = number(optarg); break;
+        case O_BENCH: rounds = number(optarg); break;
+        case O_CPU: use_cpu(optarg); break;
+        case O_CPUS: {
+            unsigned f = flick_cpu();
 
-        if (!strcmp(a, "--none")) {
-            cfg.flags = 0; cfg.whitespace = FLICK_WS_OFF; cfg.comments = FLICK_COMMENTS_KEEP;
-        } else if (!strcmp(a, "--whitespace") && v) {
-            cfg.whitespace = !strcmp(v, "off") ? FLICK_WS_OFF
-                             : !strcmp(v, "collapse") ? FLICK_WS_COLLAPSE : FLICK_WS_AGGRESSIVE;
-            i++;
-        } else if (!strcmp(a, "--comments") && v) {
-            cfg.comments = !strcmp(v, "keep") ? FLICK_COMMENTS_KEEP
-                           : !strcmp(v, "all") ? FLICK_COMMENTS_ALL : FLICK_COMMENTS_SAFE;
-            i++;
-        } else if (!strcmp(a, "--keep-comment") && v && cfg.nkeep < FLICK_MAX_KEEP) {
-            cfg.keep[cfg.nkeep] = v;
-            cfg.keep_len[cfg.nkeep++] = (uint8_t) strlen(v);
-            i++;
-        } else if (!strcmp(a, "--enable") && v) { cfg.flags |= flag(v); i++; }
-        else if (!strcmp(a, "--disable") && v) { cfg.flags &= ~flag(v); i++; }
-        else if (!strcmp(a, "--max-tag") && v) { cfg.max_tag = (uint32_t) atol(v); i++; }
-        else if (!strcmp(a, "--chunk") && v) { chunk = (size_t) atol(v); i++; }
-        else if (!strcmp(a, "--bench") && v) { rounds = atoi(v); i++; }
-        else if (!strcmp(a, "--cpu") && v) {
-            unsigned want = !strcmp(v, "c") ? 0
-                            : !strcmp(v, "ssse3") ? FLICK_CPU_SSSE3
-                            : !strcmp(v, "avx2") ? (FLICK_CPU_SSSE3 | FLICK_CPU_AVX2)
-                            : !strcmp(v, "neon") ? FLICK_CPU_NEON : ~0u;
-
-            if (strcmp(v, "auto") && flick_set_cpu(want) != want) {
-                fprintf(stderr, "flickschusterei: --cpu %s is not available here\n", v);
-                return 4;
-            }
-            i++;
+            printf("c%s%s%s\n", f & FLICK_CPU_SSSE3 ? " ssse3" : "",
+                   f & FLICK_CPU_AVX2 ? " avx2" : "", f & FLICK_CPU_NEON ? " neon" : "");
+            goto flush;
         }
-        else if (!strcmp(a, "--cpus")) {
-            unsigned c = flick_cpu();
-
-            printf("c%s%s%s\n", c & FLICK_CPU_SSSE3 ? " ssse3" : "", c & FLICK_CPU_AVX2 ? " avx2" : "", c & FLICK_CPU_NEON ? " neon" : "");
-            return 0;
+        default:
+            fputs("Try '" PROG " --help' for more information.\n", stderr);
+            return EX_ARGS;
         }
-        else if (a[0] == '-' && a[1]) usage();
-        else files[nfiles++] = argv[i];
     }
 
-    if (rounds > 0 && nfiles) return bench(&cfg, files, nfiles, chunk, rounds);
-    if (rounds > 0 || nfiles > 1) usage();
-    in = slurp(files[0], &len);
-    return minify(&cfg, in, len, chunk ? chunk : len + 1);
+    if (opt.in_place && opt.output) bad_usage("%s cannot be combined", "-i and -o");
+    if (opt.recursive && !opt.in_place && !opt.dry_run) bad_usage("%s needs -i or -n", "-r");
+
+    for (; optind < argc; optind++) {
+        struct stat st;
+
+        if (opt.recursive && !stat(argv[optind], &st) && S_ISDIR(st.st_mode)) {
+            /* a symlink given by name is followed, those inside are left alone */
+            char *dir = need(malloc(strlen(argv[optind]) + 3));
+
+            strcpy(dir, argv[optind]);
+            if (!lstat(dir, &st) && S_ISLNK(st.st_mode)) strcat(dir, "/.");
+            if (nftw(dir, visit, 32, FTW_PHYS)) {
+                complain("%s: %s", dir, strerror(errno));
+                list.failed = 1;
+            }
+            free(dir);
+        } else {
+            list_add(argv[optind]);
+        }
+    }
+    if (rounds) {
+        if (!list.n) bad_usage("%s needs files", "--bench");
+        bench(list.name, list.n, rounds);
+        goto flush;
+    }
+    if (!opt.recursive && !list.n) {
+        if (opt.in_place) bad_usage("%s needs files", "-i");
+        list_add("-");
+    }
+    if (list.n > 1 && !opt.in_place && !opt.dry_run) bad_usage("%s: several files need -i", list.name[1]);
+
+    for (i = 0; i < sizeof(signals) / sizeof(signals[0]); i++)
+        if (signal(signals[i], SIG_IGN) != SIG_IGN) signal(signals[i], on_signal);
+
+    failed = list.failed;
+    for (i = 0; i < list.n; i++) {
+        sizes z;
+
+        if (process(list.name[i], &z)) {
+            total.in += z.in;
+            total.out += z.out;
+        } else {
+            failed = 1;
+        }
+    }
+    if (opt.verbose && list.n > 1) report("total", total);
+    return failed ? EX_FILE : 0;
+
+flush:
+    if (fflush(stdout) || ferror(stdout)) {
+        complain("standard output: %s", strerror(errno));
+        return EX_FILE;
+    }
+    return 0;
 }

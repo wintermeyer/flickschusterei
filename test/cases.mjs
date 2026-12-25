@@ -181,4 +181,11 @@ export const cases = [
   ['noscript: no end tag out of an attribute', D, '<noscript><img alt="&lt;/noscript&gt;&lt;script&gt;x&lt;/script&gt;"></noscript>', '<noscript><img alt="&lt;/noscript>&lt;script>x&lt;/script>"></noscript>'],
   ['json: no end tag out of broken JSON', D, '<script type="application/json">[ 1, 2 < /script> ]</script>', '<script type=application/json>[1,2< /script> ]</script>'],
   ['</head> stays before what could stand in the head', D, '<head><title>x</title></head><link href=a><noscript>b</noscript>', '<title>x</title></head><link href=a><noscript>b</noscript>'],
+  ['noscript: a literal end tag in a value stays harmless', D, '<noscript><i title="</noscript&gt;<b>">a</i><i lang="x" title="</NoScript">a</i><i title="</nosc">a</i></noscript>', '<noscript><i title="</noscript&gt;<b>">a</i><i lang="x" title="</NoScript">a</i><i title=</nosc>a</i></noscript>'],
+  ['</p> does not reach out of a button', D, '<p>a<button>b<section>c</section></p></button>', '<p>a<button>b<section>c</section></p></button>'],
+  ['overlong end tag with a quote in its name', ['--max-tag', '256'], '</a="' + 'b '.repeat(150) + '><i title="">c</i>', '</a="' + 'b '.repeat(150) + '><i title>c</i>'],
+  ['js: \\u002F in a string', D, '<script>a = "\\u002Fb\\u002f\\u002Fc<\\u002Fscript>\\\\u002F\\u002\\u003C\\u002F", `\\u002F`, /\\u002F/</script>', '<script>a="/b//c<\\u002Fscript>\\\\u002F\\u002\\u003C/",`\\u002F`,/\\u002F/</script>'],
+  ['js: \\u002F, cut off', D, '<script>a = "b\\u00</script>', '<script>a="b\\u00</script>'],
+  ['json: \\u002F in a string', D, '<script type="application/json">{ "a\\u002F" : "<\\u002Fscript>\\\\u002F\\u002\\u00"  }</script>', '<script type=application/json>{"a/":"<\\u002Fscript>\\\\u002F\\u002\\u00"}</script>'],
+  ['json: broken escape before <!--', D, '<script type="application/json">{"a":"x\\<!--y"}</script><script type="application/json">{"a":"x\\u00<!--y"}</script>', '<script type=application/json>{"a":"x\\<!--y"}</script><script type=application/json>{"a":"x\\u00<!--y"}</script>'],
 ];

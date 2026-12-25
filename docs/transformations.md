@@ -50,7 +50,8 @@ value is not wrapped in:
 `&lt;` stays, although the parser would not mind. With scripting on, the content
 of `<noscript>` is raw text up to the next `</noscript`, wherever it stands. A
 decoded `&lt;/noscript&gt;` in an attribute would end it, and what follows
-would run as markup.
+would run as markup. For the same reason a tag with a literal
+`</noscript` in a value is passed on as it is.
 
 `&amp;` becomes `&` where the text after it cannot be read as a reference
 again. The standard's named character reference state has a rule for exactly
@@ -78,6 +79,12 @@ A line break in JavaScript stays where it may end a statement, and after a
 number that ends in a dot (`1.`). A `.5` keeps its distance from the word before
 it. U+00A0, U+FEFF, U+2028 and the other Unicode spaces count as whitespace
 when the lexer decides whether a slash starts a regular expression.
+
+`\u002F` in a string is a slash. Serializers write it so that the data they embed
+cannot contain `</script>`, but use it for every slash. It becomes `/` unless a
+`<` stands before it, in JavaScript and in JSON. Template literals keep it: a tag
+function can see how they were written. nytimes.com has 16,503 of them.
+Code: `esc_run()`.
 
 ### `</p>` without a `<p>`
 
@@ -176,12 +183,13 @@ to write.
 | Closing `}` at the end of a style sheet | CSS closes open blocks at end of input; about 120 bytes on 9 MB |
 | `0.5` to `.5` in CSS | same number token; about 200 bytes on 9 MB |
 | `&amp;` in text | needs lookahead across chunks for about 840 bytes on 9 MB |
+| `{"a":1}` to `{a:1}` in JavaScript | the lexer would have to tell objects from blocks; 1,391 bytes after gzip on 31 pages, 1,327 of them on nytimes.com |
 | Dropping `class=""`, as minify-html does | removes an attribute, so `[class]` selectors and scripts can tell |
 | Shortening old doctypes to `<!DOCTYPE html>` | `document.doctype.publicId` changes, and transitional doctypes select limited-quirks mode |
 | `&nbsp;` as a raw character | only right if the response is UTF-8, which the filter cannot know |
 
-The byte counts are regex estimates over the minified test corpus (30 pages,
-9,923,494 bytes before), from before the ideas were dropped.
+The byte counts are regex estimates over the minified test corpus, taken when it
+had 30 pages (9,923,494 bytes); the object keys were counted on all 31.
 
 ## Known limits
 
@@ -193,7 +201,7 @@ The byte counts are regex estimates over the minified test corpus (30 pages,
 
 ## How it is tested
 
-- `make test`: 149 hand-written cases, and 30 real pages in four
+- `make test`: 156 hand-written cases, and 31 real pages in four
   configurations. Input and output are parsed with parse5 and the trees
   compared. A second pass over the output must change nothing.
 - `make soup`: random strings of tags, text, comments and references,

@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static uint64_t rs;
 
@@ -67,6 +68,21 @@ minify(const flick_cfg *cfg, const uint8_t *in, size_t len, int chunked, uint8_t
     free(x);
     flick_destroy(s);
     return o;
+}
+
+/* the input goes to a file of its own, since several runs may share a directory */
+static int
+report(const char *what, const uint8_t *buf, size_t len, long it, const flick_cfg *cfg)
+{
+    char  name[64];
+    FILE *f;
+
+    snprintf(name, sizeof(name), "fuzz-fail-%ld.bin", (long) getpid());
+    f = fopen(name, "wb");
+    if (f) { fwrite(buf, 1, len, f); fclose(f); }
+    fprintf(stderr, "%s (iteration %ld, flags %x ws %d c %d max_tag %u); input in %s\n",
+            what, it, cfg->flags, cfg->whitespace, cfg->comments, cfg->max_tag, name);
+    return 1;
 }
 
 int
@@ -149,34 +165,16 @@ main(int argc, char **argv)
         n1 = minify(&cfg, buf, len, 0, o1);
         n2 = minify(&cfg, buf, len, 1, o2);
         if (n1 != n2 || memcmp(o1, o2, n1)) {
-            FILE *f = fopen("fuzz-fail.bin", "wb");
-
-            fwrite(buf, 1, len, f);
-            fclose(f);
-            fprintf(stderr, "chunking changes the output (iteration %ld, flags %x ws %d c %d max_tag %u); input in fuzz-fail.bin\n",
-                    it, cfg.flags, cfg.whitespace, cfg.comments, cfg.max_tag);
-            return 1;
+            return report("chunking changes the output", buf, len, it, &cfg);
         }
         flick_set_cpu(0);
         n2 = minify(&cfg, buf, len, 1, o2);
         flick_set_cpu(cpu);
         if (n1 != n2 || memcmp(o1, o2, n1)) {
-            FILE *f = fopen("fuzz-fail.bin", "wb");
-
-            fwrite(buf, 1, len, f);
-            fclose(f);
-            fprintf(stderr, "C and assembler kernels differ (iteration %ld, flags %x ws %d c %d max_tag %u); input in fuzz-fail.bin\n",
-                    it, cfg.flags, cfg.whitespace, cfg.comments, cfg.max_tag);
-            return 1;
+            return report("C and assembler kernels differ", buf, len, it, &cfg);
         }
         if (n1 > len) {
-            FILE *f = fopen("fuzz-fail.bin", "wb");
-
-            fwrite(buf, 1, len, f);
-            fclose(f);
-            fprintf(stderr, "output grew from %zu to %zu (iteration %ld, flags %x ws %d c %d max_tag %u); input in fuzz-fail.bin\n",
-                    len, n1, it, cfg.flags, cfg.whitespace, cfg.comments, cfg.max_tag);
-            return 1;
+            return report("output grew", buf, len, it, &cfg);
         }
     }
     printf("%ld iterations ok\n", iters);

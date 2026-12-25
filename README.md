@@ -1,12 +1,61 @@
 # Flickschusterei
 
-Minifies HTML inside the web server, as the response streams out. One C99 core
-without dependencies, wrapped as an nginx filter module and an Apache 2.4 output
-filter. It handles whatever produces the HTML: static files, PHP, Rails behind a
-proxy, SSI.
+Minifies HTML inside the web server, as the response streams out, or as a
+command line tool for files and pipes. One C99 core without dependencies,
+wrapped as an nginx filter module, an Apache 2.4 output filter and a program. In
+the server it handles whatever produces the HTML: static files, PHP, Rails
+behind a proxy, SSI.
 
 The core never buffers a document. It holds one tag at most, and every
 transformation only removes bytes.
+
+## What it brings
+
+The home page of The New York Times, 1,571,327 bytes of HTML, through four
+minifiers. *Transfer* is what a visitor downloads: the page after gzip. The last
+column is the computing time for a million page views.
+
+| | Page | Transfer | Saved per visit | Time per page | A million views |
+|---|---:|---:|---:|---:|---:|
+| original | 1,571,327 | 232,591 | | | |
+| **Flickschusterei** | 1,451,081 | 224,913 | 7,678 bytes | 1.29 ms | 22 min |
+| minify-html, HTML only | 1,547,757 | 230,557 | 2,034 bytes | 4.0 ms | 1 h 7 min |
+| minify-html, with CSS and JS | 1,410,019 | 225,101 | 7,490 bytes | 13.5 ms | 3 h 45 min |
+| tdewolff/minify, with CSS and JS | 1,401,591 | 222,015 | 10,576 bytes | 17.4 ms | 4 h 50 min |
+| html-minifier-terser, HTML only | 1,549,170 | 230,764 | 1,827 bytes | 74 ms | 20 h 33 min |
+| html-minifier-terser, with CSS and JS | 1,402,839 | 222,026 | 10,565 bytes | 723 ms | 8 days 9 h |
+
+What that means:
+
+- **Pages made for each visitor:** use Flickschusterei. It saves 3.3 % of the
+  transfer, 7.7 GB per million views of this page, and takes 1.29 ms. It starts
+  sending while the page still comes in; the others wait for the whole page.
+- **Files built once:** time hardly matters there, and tdewolff/minify gets the
+  page 2,898 bytes smaller, because it also rewrites the JavaScript.
+  Flickschusterei leaves names and expressions as they are.
+- **Your page may gain more.** The Times serves a page that is mostly script
+  and well built already. A PHP manual page shrinks by 22.9 %, the nginx
+  documentation by 29.2 % ([all pages](#assembler)).
+
+Snapshot of 2026-11-03 from the Internet Archive, Apple M4, one core, gzip -6;
+`make bench` and `node bench/compare.mjs nyt` reproduce it.
+
+## Command line
+
+```sh
+make && sudo make install                   # program and manual page
+
+flickschusterei index.html > small.html     # one file
+curl -s https://example.com/ | flickschusterei | gzip > page.html.gz
+flickschusterei -rn public/                 # what would a whole site save?
+flickschusterei -riv public/                # do it, all .html and .htm files
+flickschusterei --in-place=.orig index.html # keep the original
+```
+
+It reads standard input when no file is given and passes a pipe on as it
+arrives. `-i` swaps each file in one step, keeps its mode, and does not touch
+files that would not change. Messages go to standard error; the exit status is 0,
+1 if a file failed, or 2 for wrong usage. `man flickschusterei` has the rest.
 
 ## What it does
 
@@ -23,7 +72,8 @@ transformation only removes bytes.
   `<section><div><span>x</span></div></section>` becomes
   `<section><div><span>x</section>`.
 - Minifies inline CSS, JavaScript and JSON with its own streaming lexers.
-  JavaScript loses comments and whitespace only; nothing is renamed.
+  JavaScript loses comments and whitespace, and `\u002F` in a string becomes
+  `/`; nothing is renamed.
 - Sorts attributes by name, which helps gzip and brotli.
 
 `<pre>` and `<textarea>` keep their whitespace. SVG and MathML keep their case
@@ -149,46 +199,47 @@ cannot learn one by heart, and the fastest pass of each counts:
 
 | Page | Bytes | Saved | C | NEON | Gain |
 |---|---:|---:|---:|---:|---:|
-| spiegel.de | 1,854,849 | 3.0 % | 2.06 ms | 1.56 ms | 32 % |
-| tagesschau.de | 1,627,237 | 27.1 % | 1.21 ms | 0.70 ms | 73 % |
-| heise.de | 912,729 | 2.8 % | 0.82 ms | 0.56 ms | 46 % |
-| bbc.com/news | 386,723 | 3.3 % | 0.36 ms | 0.27 ms | 34 % |
-| Wikipedia article (en) | 372,595 | 5.7 % | 0.42 ms | 0.33 ms | 28 % |
-| GitHub repository page | 369,748 | 5.5 % | 0.35 ms | 0.28 ms | 22 % |
-| Apache manual page | 315,224 | 12.6 % | 0.51 ms | 0.35 ms | 44 % |
-| Python manual page | 257,722 | 7.0 % | 0.42 ms | 0.33 ms | 26 % |
-| apple.com | 253,564 | 6.8 % | 0.23 ms | 0.18 ms | 26 % |
-| MDN article | 214,573 | 21.3 % | 0.25 ms | 0.21 ms | 20 % |
-| wordpress.org | 185,833 | 5.2 % | 0.19 ms | 0.15 ms | 29 % |
-| PHP manual page | 122,079 | 22.9 % | 0.17 ms | 0.15 ms | 16 % |
-| Hacker News | 32,241 | 14.2 % | 0.05 ms | 0.05 ms | 2 % |
-| all 30 pages | 9,923,494 | 9.2 % | 10.50 ms | 7.77 ms | 35 % |
+| spiegel.de | 1,854,849 | 3.0 % | 2.06 ms | 1.57 ms | 31 % |
+| tagesschau.de | 1,627,237 | 27.1 % | 1.30 ms | 0.73 ms | 77 % |
+| nytimes.com | 1,571,327 | 7.7 % | 1.67 ms | 1.46 ms | 14 % |
+| heise.de | 912,729 | 2.8 % | 0.86 ms | 0.58 ms | 48 % |
+| bbc.com/news | 386,723 | 3.3 % | 0.37 ms | 0.28 ms | 32 % |
+| Wikipedia article (en) | 372,595 | 5.7 % | 0.44 ms | 0.34 ms | 27 % |
+| GitHub repository page | 369,748 | 5.5 % | 0.39 ms | 0.31 ms | 26 % |
+| Apache manual page | 315,224 | 12.6 % | 0.55 ms | 0.39 ms | 40 % |
+| Python manual page | 257,722 | 7.0 % | 0.45 ms | 0.36 ms | 25 % |
+| apple.com | 253,564 | 6.8 % | 0.24 ms | 0.19 ms | 29 % |
+| MDN article | 214,573 | 21.3 % | 0.26 ms | 0.19 ms | 38 % |
+| wordpress.org | 185,833 | 5.2 % | 0.20 ms | 0.15 ms | 29 % |
+| nginx documentation | 157,542 | 29.2 % | 0.24 ms | 0.18 ms | 34 % |
+| PHP manual page | 122,079 | 22.9 % | 0.18 ms | 0.15 ms | 25 % |
+| Hacker News | 32,241 | 14.2 % | 0.06 ms | 0.05 ms | 14 % |
+| all 31 pages | 11,494,821 | 9.1 % | 12.72 ms | 9.51 ms | 34 % |
 
-That is 945 MB/s in C and 1,277 MB/s with NEON. Pages with long attribute values
+That is 904 MB/s in C and 1,208 MB/s with NEON. Pages with long attribute values
 and long runs of text gain most; a page of short tags spends its time in the
 tag parser, which is C. The x86-64 code is checked for correctness only: there
 are no x86 timings yet.
 
 ## Size
 
-The same 30 pages (`test/fetch-corpus.sh`), in bytes. Run `make bench` to
+The same 31 pages (`test/fetch-corpus.sh`), in bytes. Run `make bench` to
 reproduce.
 
-| | raw | gzip -6 | brotli -5 |
-|---|---:|---:|---:|
-| original | 9,923,494 | 1,671,799 | 1,361,233 |
-| Flickschusterei, defaults | 9,005,660 | 1,611,750 | 1,324,919 |
-| Flickschusterei, `comments all` | 8,970,273 | 1,608,822 | 1,322,266 |
-| minify-html 0.18.1, HTML only | 9,008,577 | 1,614,997 | 1,328,271 |
-| minify-html 0.18.1, with CSS and JS | 8,976,305 | 1,610,979 | 1,325,489 |
-| html-minifier-terser 7.2, HTML only | 9,345,449 | 1,626,174 | 1,332,061 |
-| html-minifier-terser 7.2, with CSS and JS | 9,308,053 | 1,621,414 | 1,327,685 |
+| | raw | gzip -6 | brotli -5 | time |
+|---|---:|---:|---:|---:|
+| original | 11,494,821 | 1,904,390 | 1,528,622 |  |
+| Flickschusterei, defaults | 10,451,501 | 1,836,359 | 1,486,220 | 9.57 ms |
+| Flickschusterei, `comments all` | 10,414,853 | 1,833,201 | 1,483,377 | 9.58 ms |
+| minify-html 0.18.1, HTML only | 10,556,334 | 1,845,554 | 1,495,325 | 71.4 ms |
+| minify-html 0.18.1, with CSS and JS | 10,386,324 | 1,836,080 | 1,488,135 | 98.6 ms |
+| tdewolff/minify 2.24.8, with CSS and JS | 10,293,529 | 1,827,629 | 1,490,530 | 130 ms |
+| html-minifier-terser 7.2, HTML only | 10,894,619 | 1,856,938 | 1,498,982 | 1,207 ms |
+| html-minifier-terser 7.2, with CSS and JS | 10,710,892 | 1,843,440 | 1,486,894 | 2,818 ms |
 
 Most of these pages arrive minified already, so the totals understate what a
 hand-written template gains. minify-html removes every comment, so `comments
-all` is the like-for-like row. In the same run minify-html took 69 ms for the
-corpus and html-minifier-terser 1,150 ms (HTML only); both need the whole document in
-memory.
+all` is the like-for-like row. The other tools need the whole document in memory.
 
 ### What `entities` and `lenient` add
 
@@ -199,13 +250,13 @@ chunks):
 
 | | raw | gzip -6 | brotli -5 | time | throughput |
 |---|---:|---:|---:|---:|---:|
-| defaults | 9,005,660 | 1,611,750 | 1,324,919 | 7.74 ms | 1,282 MB/s |
-| without `lenient` | 9,044,076 | 1,614,665 | 1,326,886 | 7.53 ms | 1,318 MB/s |
-| without `entities` | 9,019,115 | 1,612,649 | 1,325,706 | 7.79 ms | 1,274 MB/s |
-| without both | 9,057,469 | 1,615,557 | 1,327,578 | 7.33 ms | 1,355 MB/s |
+| defaults | 10,451,501 | 1,836,359 | 1,486,220 | 9.49 ms | 1,211 MB/s |
+| without `lenient` | 10,494,008 | 1,839,537 | 1,488,586 | 9.17 ms | 1,254 MB/s |
+| without `entities` | 10,465,748 | 1,837,304 | 1,487,234 | 9.48 ms | 1,213 MB/s |
+| without both | 10,508,193 | 1,840,469 | 1,489,280 | 9.07 ms | 1,267 MB/s |
 
-Together they take 51,809 bytes off the raw size (0.5 %), 3,807 after gzip
-and 2,659 after brotli, for 6 % more time. Dropped end tags compress well
+Together they take 56,692 bytes off the raw size (0.5 %), 4,110 after gzip
+and 3,060 after brotli, for 5 % more time. Dropped end tags compress well
 anyway, which is why the compressed gain is small. Timings vary by a few
 percent between runs; the table above and the page table come from different
 runs.
@@ -222,9 +273,10 @@ test/servers.sh        # needs Docker
 ```
 
 `make test` parses input and output with parse5 and compares the DOM (with scripting on and off), the
-JavaScript ASTs (acorn) and the CSS tokens (css-tree), for 149 hand-written
+JavaScript ASTs (acorn) and the CSS tokens (css-tree), for 156 hand-written
 cases and the corpus in four configurations. Under AddressSanitizer each input
 is also cut into small chunks and must give the same bytes as in one piece.
 `make fuzz` mutates corpus pages and checks the same. `make soup` throws random
 strings of tags, CSS and JavaScript tokens at it. `test/servers.sh` builds both
 modules and compares what nginx and Apache deliver with the command line tool.
+`test/cli.sh`, part of `make test`, covers the tool itself.

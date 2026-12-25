@@ -1,12 +1,29 @@
 // Times the core over the corpus: 16 KiB chunks, one core. The pages take turns
 // and the fastest pass of each counts. Several configurations are measured in
 // alternation, so that a slow moment of the machine hits all of them.
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
+import { gzipSync, brotliCompressSync, constants } from 'node:zlib';
 
 export const dir = new URL('../test/corpus/', import.meta.url).pathname;
 export const flick = new URL('../build/flickschusterei', import.meta.url).pathname;
 export const files = readdirSync(dir).filter((f) => f.endsWith('.html'));
+
+/** The pages named on the command line, without .html, or all. */
+export function pick(pages) {
+  const unknown = pages.find((p) => !files.includes(`${p}.html`));
+  if (unknown) throw new Error(`no page ${unknown} in test/corpus`);
+  return pages.length ? pages.map((p) => `${p}.html`) : files;
+}
+
+export const minify = (args, file) => execFileSync(flick, [...args, dir + file], { maxBuffer: 1 << 28 });
+
+/** Sizes of a list of documents: raw, and at typical on-the-fly levels. */
+export function sizes(docs) {
+  const sum = (f) => num(docs.reduce((n, d) => n + f(d).length, 0));
+  return [sum((d) => d), sum((d) => gzipSync(d, { level: 6 })),
+    sum((d) => brotliCompressSync(d, { params: { [constants.BROTLI_PARAM_QUALITY]: 5 } }))];
+}
 
 /** configs: argument lists. Returns, per config, a map file -> { bytes, out, us }. */
 export function time(configs, names = files, repeats = 5) {

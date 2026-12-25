@@ -12,40 +12,16 @@
 
 #include "flick.h"
 
-#define FLICKSCHUSTEREI_FEATURES(X) \
-    X(attr_quotes, FLICK_F_ATTR_QUOTES) \
-    X(attr_empty, FLICK_F_ATTR_EMPTY) \
-    X(attr_bool, FLICK_F_ATTR_BOOL) \
-    X(attr_default, FLICK_F_ATTR_DEFAULT) \
-    X(attr_class, FLICK_F_ATTR_CLASS) \
-    X(attr_css, FLICK_F_ATTR_CSS) \
-    X(attr_js, FLICK_F_ATTR_JS) \
-    X(self_close, FLICK_F_SELF_CLOSE) \
-    X(end_tags, FLICK_F_END_TAGS) \
-    X(start_tags, FLICK_F_START_TAGS) \
-    X(css, FLICK_F_CSS) \
-    X(js, FLICK_F_JS) \
-    X(json, FLICK_F_JSON) \
-    X(keep_newlines, FLICK_F_KEEP_NEWLINES) \
-    X(keep_bang_comments, FLICK_F_KEEP_BANG) \
-    X(control_comments, FLICK_F_CONTROL) \
-    X(sort_attrs, FLICK_F_SORT_ATTRS) \
-    X(sort_class, FLICK_F_SORT_CLASS) \
-    X(lowercase, FLICK_F_LOWERCASE) \
-    X(attr_entities, FLICK_F_ATTR_ENTITIES) \
-    X(entities, FLICK_F_ENTITIES) \
-    X(lenient, FLICK_F_LENIENT)
-
 enum {
 #define X(id, f) FLICKSCHUSTEREI_FEAT_##id,
-    FLICKSCHUSTEREI_FEATURES(X)
+    FLICK_FEATURES(X)
 #undef X
     FLICKSCHUSTEREI_NFEAT
 };
 
 static const uint32_t  ngx_http_flickschusterei_feature_bits[FLICKSCHUSTEREI_NFEAT] = {
 #define X(id, f) f,
-    FLICKSCHUSTEREI_FEATURES(X)
+    FLICK_FEATURES(X)
 #undef X
 };
 
@@ -162,7 +138,7 @@ static ngx_command_t  ngx_http_flickschusterei_commands[] = {
       offsetof(ngx_http_flickschusterei_conf_t, feat)                              \
           + FLICKSCHUSTEREI_FEAT_##id * sizeof(ngx_flag_t),                        \
       NULL },
-    FLICKSCHUSTEREI_FEATURES(X)
+    FLICK_FEATURES(X)
 #undef X
 
       ngx_null_command
@@ -312,7 +288,9 @@ ngx_http_flickschusterei_get_buf(ngx_http_request_t *r,
         return NULL;
     }
 
-    cl->buf = ngx_create_temp_buf(r->pool, ngx_max(size, 4096));
+    /* the size varies with the split tag at hand; with some room to spare the
+       buffer will do for the next call as well */
+    cl->buf = ngx_create_temp_buf(r->pool, ngx_align(size + 2048, 4096));
     if (cl->buf == NULL) {
         return NULL;
     }

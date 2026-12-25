@@ -1,12 +1,12 @@
 // Test runner: unit cases with exact expectations, then the corpus:
 // chunk-size invariance (under ASan), DOM equivalence, idempotence.
 // `node run.mjs [page]` splits the work over several processes; JOBS=1 does not.
-import { execFileSync, spawn } from 'node:child_process';
-import { readdirSync, readFileSync, existsSync, mkdtempSync, statSync, writeFileSync } from 'node:fs';
-import { availableParallelism, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { readdirSync, readFileSync, existsSync, statSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
 import { canon, firstDiff } from './dom.mjs';
 import { cases } from './cases.mjs';
+import { ASAN, BIN, run } from './util.mjs';
 
 const dir = new URL('./corpus/', import.meta.url).pathname;
 const only = process.argv[2];
@@ -45,19 +45,6 @@ if (!process.env.SHARD) {
 
 const [shard, shards] = process.env.SHARD.split('/').map(Number);
 const mine = (_, i) => i % shards === shard;
-const BIN = new URL('../build/flickschusterei', import.meta.url).pathname;
-const ASAN = new URL('../build/flickschusterei-asan', import.meta.url).pathname;
-// The input goes through a file: piping megabytes into a child's stdin from
-// execFileSync has left the child waiting for end-of-file on macOS.
-const tmp = join(mkdtempSync(join(tmpdir(), 'flick-test-')), 'in.html');
-const run = (bin, args, input) => {
-  writeFileSync(tmp, input);
-  return execFileSync(bin, [...args, tmp], {
-    maxBuffer: 1 << 28, timeout: 300000, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, ASAN_OPTIONS: 'detect_leaks=0' },
-  });
-};
-
 let failed = 0, passed = 0;
 const fail = (msg) => { failed++; console.log('FAIL ' + (msg.length > 1500 ? msg.slice(0, 1500) + ' …' : msg)); };
 
@@ -86,6 +73,8 @@ const variants = [
 let tin = 0, tout = 0;
 for (const f of files) {
   const src = readFileSync(dir + f);
+  const known = {};
+  const original = (mode, js) => (known[mode + js] ??= canon(src.toString('utf8'), mode, js));
   for (const [vname, args, mode] of variants) {
     const label = `${f} [${vname}]`;
     let out;
@@ -107,10 +96,10 @@ for (const f of files) {
       while (i < out.length && out[i] === again[i]) i++;
       fail(`${label}: not idempotent at ${i}: ${JSON.stringify(out.subarray(Math.max(0, i - 80), i + 80).toString())} -> ${JSON.stringify(again.subarray(Math.max(0, i - 80), i + 80).toString())}`);
     }
-    const d = firstDiff(canon(src.toString('utf8'), mode), canon(out.toString('utf8'), mode));
-    if (d) fail(`${label}: DOM differs at ${d}`);
-    const ds = firstDiff(canon(src.toString('utf8'), mode, true), canon(out.toString('utf8'), mode, true));
-    if (ds) fail(`${label}: DOM with scripting differs at ${ds}`);
+    for (const js of [false, true]) {
+      const d = firstDiff(original(mode, js), canon(out.toString('utf8'), mode, js));
+      if (d) fail(`${label}: DOM${js ? ' with scripting' : ''} differs at ${d}`);
+    }
     if (vname === 'default') { tin += src.length; tout += out.length; }
   }
 }

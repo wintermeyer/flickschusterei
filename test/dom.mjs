@@ -14,9 +14,27 @@ const JS_TYPES = new Set(['', 'module', 'text/javascript', 'application/javascri
 const JSON_TYPES = new Set(['application/json', 'application/ld+json', 'importmap', 'speculationrules']);
 const WS = /[ \t\n\f\r]+/g;
 
-const strip = (k, v) => (k === 'start' || k === 'end' ? undefined : v);
+// The same scripts and styles come by once per mode and configuration.
+function memo(f) {
+  const seen = new Map();
+  return (src, arg) => {
+    const key = (arg ? 'm' : 's') + src;
+    if (!seen.has(key)) {
+      if (seen.size > 2000) seen.clear();
+      seen.set(key, f(src, arg));
+    }
+    return seen.get(key);
+  };
+}
 
-export function jsCanon(src, module) {
+// "\u002F" and "/" are the same string, only its spelling in the source differs
+function strip(k, v) {
+  const spelling = k === 'raw' && this.type === 'Literal' && typeof this.value === 'string';
+  if (k === 'directive') return v?.replace(/\\u002f/gi, '/');
+  return k === 'start' || k === 'end' || spelling ? undefined : v;
+}
+
+export const jsCanon = memo((src, module) => {
   for (const sourceType of module ? ['module'] : ['script', 'module']) {
     try {
       return 'ast:' + JSON.stringify(acorn.parse(src, { ecmaVersion: 'latest', sourceType,
@@ -31,11 +49,11 @@ export function jsCanon(src, module) {
     return 'tok:' + out.join('\u0001');
   } catch { /* not JS we can judge */ }
   return 'raw:' + src;
-}
+});
 
 // Token stream without whitespace and comments; a ";" right before "}" or
 // at the very end carries no meaning either.
-export function cssCanon(src) {
+export const cssCanon = memo((src) => {
   const out = [];
   try {
     csstree.tokenize(src, (type, start, end) => {
@@ -54,7 +72,7 @@ export function cssCanon(src) {
   }
   if (out[out.length - 1] === ';') out.pop();
   return out.join('\u0001');
-}
+});
 
 function attrs(node) {
   const tag = node.tagName;

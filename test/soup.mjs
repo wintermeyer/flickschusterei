@@ -2,20 +2,11 @@
 // Token soup: random strings of markup fragments, minified and compared as a
 // DOM with the original. Finds removals that make two harmless pieces meet,
 // like "<" + "<!--c-->" + "img". Usage: node test/soup.mjs [count] [seed]
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { canon, firstDiff } from './dom.mjs';
+import { BIN, random, runAll } from './util.mjs';
 
-const BIN = new URL('../build/flickschusterei', import.meta.url).pathname;
-const tmp = join(mkdtempSync(join(tmpdir(), 'flick-soup-')), 'in.html');
 const count = Number(process.argv[2] ?? 2000);
-let seed = Number(process.argv[3] ?? 1) >>> 0;
-const rnd = (n) => {
-  seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-  return Math.floor((seed / 4294967296) * n);
-};
+const rnd = random(process.argv[3] ?? 1);
 
 const TOK = [
   '<', '<', '</', '>', '/', '!', '?', '=', '&', '&am', 'p;', 'lt;', '#60;', '-', '--', '"', "'", ' ', ' ', '\n',
@@ -28,6 +19,7 @@ const TOK = [
   '<label>', '</label>', '<time>', '</time>', '<ul>', '</ul>', '<button>', '</button>', '<form>', '</form>', '<a>', '</a>', '</b>', '<dl>', '<dd>', '</dd>', '</dl>',
   '<!DOCTYPE html>', '&gt;', '&quot;', '&#39;', '&amp;', '<a href="?a=1&amp;b=2&amp;lt;">', '<i title="&lt;&amp;&gt;&#39;">',
   '<noscript>', '<noscript>', '</noscript>', '<b title="&lt;/noscript&gt;&lt;i&gt;">', '<b class="&lt;/noscript&gt;  x">',
+  '<b title="</noscript&gt;<i>">', '<b title="</noscript">', '<b lang=x class=" a  </NOSCRIPT">',
   '<title>', '</title>', '<textarea>', '</textarea>', '<pre>', '</pre>',
 ];
 const variants = [
@@ -52,26 +44,38 @@ const scrub = (v, mode) => {
   return mode === 'aggressive' ? v.replace(/[ \t\n\f\r]+/g, '') : v;
 };
 
+// After "<b><a></b>" even a space reopens the <a>, around whatever comes next.
+// Aggressive mode drops that space, and the <a> with it: compare without them.
+const REOPENED = /<\/b>[ \n]/;
+const unwrap = (v) => (Array.isArray(v) ? v.flatMap((x) => (Array.isArray(x) && x.length === 3 && FORMATTING.has(x[0]) ? unwrap(x[2]) : [unwrap(x)])) : v);
+
 // Text right inside <table> moves in front of it, whitespace beside it does
 // not, unless both are one run of characters. Removing a comment can make them
 // one. No lookahead, no cure: a known limit, and no markup anyone writes.
 const TABLE_TEXT = /<(?:table|tbody|tr|\/t[dr]|\/tbody)>[^]*(?:\s<[!?/][^]*?>|<[!?/][^]*?>\s)/;
 
+const PER = 200;   // inputs per process
 let bad = 0;
-for (let i = 0; i < count && bad < 10; i++) {
-  let src = '';
-  for (let n = 2 + rnd(9); n > 0; n--) src += TOK[rnd(TOK.length)];
-  writeFileSync(tmp, src);
+for (let done = 0; done < count && bad < 10; done += PER) {
+  const inputs = Array.from({ length: Math.min(PER, count - done) }, () => {
+    let src = '';
+    for (let n = 2 + rnd(9); n > 0; n--) src += TOK[rnd(TOK.length)];
+    return src;
+  });
+  const failed = new Set();
   for (const [args, mode] of variants) {
-    if (mode === 'collapse' && TABLE_TEXT.test(src)) continue;
-    const out = execFileSync(BIN, [...args, tmp], { stdio: ['ignore', 'pipe', 'pipe'] }).toString('utf8');
-    const diff = (js) => firstDiff(scrub(canon(src, mode, js), mode), scrub(canon(out, mode, js), mode));
-    const d = diff(false) ?? diff(true);
-    if (d) {
+    runAll(BIN, args, inputs).forEach((out, i) => {
+      const src = inputs[i];
+      if (failed.has(i) || (mode === 'collapse' && TABLE_TEXT.test(src))) return;
+      const diff = (js) => firstDiff(scrub(canon(src, mode, js), mode), scrub(canon(out, mode, js), mode));
+      const d = diff(false) ?? diff(true);
+      if (!d) return;
+      const bare = (x) => unwrap(scrub(canon(x, mode), mode));
+      if (mode === 'aggressive' && REOPENED.test(src) && !firstDiff(bare(src), bare(out))) return;
+      failed.add(i);
       bad++;
       console.log(`FAIL [${args.join(' ')}]\n   in:  ${JSON.stringify(src)}\n   out: ${JSON.stringify(out)}\n   ${d}`);
-      break;
-    }
+    });
   }
 }
 console.log(bad ? `soup: ${bad} differences` : `soup: ${count} inputs ok`);

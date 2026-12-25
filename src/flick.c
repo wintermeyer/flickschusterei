@@ -68,6 +68,7 @@ static flick_set SET_CSS;    /* what css_feed() has to look at one by one */
 #define C_SQ     0x04u
 #define C_UNSAFE 0xfeu /* quotes, whitespace, = < > ` : needs quoting */
 #define C_WS     0x18u
+#define C_LT     0x20u /* < = > */
 #define C_ENDS   0x98u /* whitespace and > : what really ends an unquoted value */
 
 static void kw_tables_init(void);
@@ -512,14 +513,78 @@ name_key(int id, name16 k)
 }
 
 /* ------------------------------------------------------------------ */
-/* JS lexer: drops comments and whitespace, never rewrites tokens      */
+/* JS lexer: drops comments and whitespace, renames nothing            */
+
+/*
+ * "\u002F" in a string is "/" and nothing else. Serializers write it so that
+ * no "</script" can come up in the data they embed, and use it for every
+ * slash in there. It goes unless the byte before it is a '<'. While we do not
+ * know what follows the backslash, the first `held` bytes of it wait here.
+ */
+static const char USLASH[] = "\\u002F";
+
+typedef struct {
+    uint8_t held;
+    uint8_t prev;   /* the last byte written inside the string */
+} str_esc;
+
+/* what waited is written as it was; nothing happens if nothing did */
+INLINE uint8_t *
+esc_flush(str_esc *e, uint8_t *o)
+{
+    memcpy(o, USLASH, e->held);
+    o += e->held;
+    e->held = 0;
+    return o;
+}
+
+/* p is at a backslash, or behind what is held of an escape */
+static const uint8_t *
+esc_run(str_esc *e, const uint8_t *p, const uint8_t *end, uint8_t **po)
+{
+    uint8_t *o = *po;
+
+    if (!e->held) {
+        if (e->prev != '<' && end - p >= 6 && !memcmp(p, USLASH, 5) && (p[5] | 0x20) == 'f') {
+            *o = e->prev = '/';
+            *po = o + 1;
+            return p + 6;
+        }
+        e->held = 1;
+        p++;
+    }
+    while (p < end) {
+        uint8_t c = *p;
+
+        if (e->held == 1 && (c != 'u' || e->prev == '<')) {
+            /* some other escape: these two bytes belong together */
+            o = esc_flush(e, o);
+            *o++ = e->prev = c;
+            p++;
+            break;
+        }
+        if (c != (uint8_t) USLASH[e->held] && !(e->held == 5 && c == 'f')) {
+            o = esc_flush(e, o);
+            e->prev = 'u';
+            break;
+        }
+        p++;
+        if (++e->held == 6) {
+            *o++ = e->prev = '/';
+            e->held = 0;
+            break;
+        }
+    }
+    *po = o;
+    return p;
+}
 
 enum {
     JS_CODE, JS_VERBATIM, JS_SLASH, JS_DOT,
     JS_UNI2, JS_UNI3,
     JS_LC, JS_LC_E2, JS_LC_E280,
     JS_BC_START, JS_BC, JS_BC_STAR, JS_BCK, JS_BCK_STAR,
-    JS_STR, JS_STR_ESC, JS_STR_ESC_CR,
+    JS_STR, JS_STR_ESC_CR,
     JS_TPL, JS_TPL_ESC, JS_TPL_DOLLAR,
     JS_RE, JS_RE_ESC, JS_RE_CLASS, JS_RE_CLASS_ESC
 };
@@ -533,6 +598,7 @@ enum {
 
 typedef struct {
     uint8_t  st, last, prev, ws, ls, gap, hc, q, cnl, keep_bang, uni;
+    str_esc  esc;
     uint8_t  wlen, wdot;
     char     w[12];
     uint8_t  tdepth;
@@ -651,6 +717,8 @@ js_go_verbatim(jsmin *j, uint8_t *o)
         if (j->ws && j->last != JT_NONE) *o++ = (j->ws == 2) ? '\n' : ' ';
         j->ws = 0;
         break;
+    case JS_STR:
+        return esc_flush(&j->esc, o);
     default:
         return o;
     }
@@ -754,7 +822,7 @@ js_feed(jsmin *j, const uint8_t *p, const uint8_t *end, uint8_t *o)
             p++;
 
             if (c == '"' || c == '\'') {
-                *o++ = c; j->q = c; j->st = JS_STR; j->hc = 0;
+                *o++ = c; j->esc.prev = j->q = c; j->st = JS_STR; j->hc = 0;
                 continue;
             }
             if (c == '`') {
@@ -955,15 +1023,20 @@ js_feed(jsmin *j, const uint8_t *p, const uint8_t *end, uint8_t *o)
             continue;
 
         case JS_STR:
-            {
+            if (!j->esc.held) {
                 size_t n = span_copy(o, p, (size_t) (end - p), j->q == '"' ? &SET_DQ : &SET_SQ);
 
                 o += n; p += n;
+                if (n) j->esc.prev = o[-1];
+                if (p == end) return o;
+                c = *p;
             }
-            if (p == end) return o;
-            c = *p;
-            if (c == '\f') { *o++ = c; p++; continue; }
-            if (c == '\\') { *o++ = c; p++; j->st = JS_STR_ESC; continue; }
+            if (j->esc.held || c == '\\') {
+                p = esc_run(&j->esc, p, end, &o);
+                if (!j->esc.held && j->esc.prev == '\r') j->st = JS_STR_ESC_CR;
+                continue;
+            }
+            if (c == '\f') { *o++ = j->esc.prev = c; p++; continue; }
             if (c == j->q) {
                 *o++ = c; p++;
                 j->st = JS_CODE; j->last = JT_STR; j->prev = c;
@@ -971,12 +1044,9 @@ js_feed(jsmin *j, const uint8_t *p, const uint8_t *end, uint8_t *o)
             }
             j->st = JS_VERBATIM; /* unterminated string: not valid JS */
             continue;
-        case JS_STR_ESC:
-            *o++ = c; p++;
-            j->st = (c == '\r') ? JS_STR_ESC_CR : JS_STR;
-            continue;
         case JS_STR_ESC_CR:
             if (c == '\n') { *o++ = c; p++; }
+            j->esc.prev = '\n';
             j->st = JS_STR;
             continue;
 
@@ -1053,7 +1123,7 @@ js_finish(jsmin *j, uint8_t *o)
         o = js_sep(j, '.', o);
         *o++ = '.';
     }
-    return o;
+    return esc_flush(&j->esc, o);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1336,7 +1406,7 @@ typedef struct { uint64_t b[2]; } idset;
 #define PEND_BYTES 200  /* with a held tag and a space this stays inside FLICK_SLACK */
 enum {
     F_TAGNAME, F_BEFORE_NAME, F_ATTR_NAME, F_AFTER_NAME, F_BEFORE_VALUE,
-    F_DQ, F_SQ, F_UNQ, F_DONE
+    F_DQ, F_SQ, F_UNQ
 };
 enum { CM_START, CM_STARTDASH, CM_BODY };
 
@@ -1375,7 +1445,9 @@ struct flick {
     uint8_t  vt_end, vt_id, vt_last;
     uint16_t vt_key;
     uint8_t  ckeep, cst, cd, cb;
-    uint8_t  raw_kind, raw_id, raw_esc, raw_script, title_started, json_st;
+    uint8_t  raw_kind, raw_id, raw_esc, raw_script, title_started;
+    uint8_t  json_str;     /* inside a string */
+    str_esc  json_esc;
     uint8_t  nisland;
     uint16_t p_open;       /* at least as many as there are <p> on the stack */
     uint16_t sp;
@@ -1496,32 +1568,36 @@ st_pop_if(flick *s, int a, int b)
  * believing in that <p>, we would drop its </p>, for which the parser, finding
  * nothing to close, makes an empty element.
  */
-NOINLINE void
+NOINLINE int
 close_p_far(flick *s)
 {
     unsigned i;
 
-    if (s->nisland) return;
+    if (s->nisland) return 0;
     for (i = s->sp; i-- > 0; ) {
         switch (s->stack[i]) {
         case E_p:
             s->sp = (uint16_t) i;
             s->p_open--;
-            return;
+            return 1;
         case E_button: case E_td: case E_th: case E_caption: case E_table:
         case E_object: case E_applet: case E_marquee: case E_template: case E_html:
-            return;    /* the parser looks no further either */
+            return 0;  /* the parser looks no further either */
         }
     }
     s->p_open = 0;
+    return 0;
 }
 
-INLINE void
+/* 1 if there was one to close */
+INLINE int
 close_p(flick *s)
 {
-    if (!s->p_open) return;
-    if (LIKELY(ST_TOP(s) == E_p)) { s->sp--; s->p_open--; }
-    else close_p_far(s);
+    if (!s->p_open) return 0;
+    if (UNLIKELY(ST_TOP(s) != E_p)) return close_p_far(s);
+    s->sp--;
+    s->p_open--;
+    return 1;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1563,15 +1639,6 @@ idset_blocks(const idset *a, int c)
         return 0;
     }
     return (int) (a->b[c >> 6] >> (c & 63) & 1);
-}
-
-static uint8_t *pend_settle(flick *s, int closer, uint8_t *o);
-
-/* nothing follows that closes them: the last one stays, and may close the rest */
-static uint8_t *
-pend_flush(flick *s, uint8_t *o)
-{
-    return pend_settle(s, 0, o);
 }
 
 /* no room: the innermost waiting tag is written after all, which is always right */
@@ -1696,7 +1763,7 @@ pend_resolve(flick *s, int kind, int id, int textish, uint8_t *o)
             if (id && ST_TOP(s) == id) return o;   /* end_tag() settles it */
         }
     }
-    return pend_flush(s, o);
+    return pend_settle(s, 0, o);   /* nothing follows that closes them */
 }
 
 /*
@@ -1939,8 +2006,6 @@ tag_find_end(flick *s, const uint8_t *p, const uint8_t *end)
             if (ISWS(c)) st = F_BEFORE_NAME;
             p++;
             break;
-        default:
-            goto done;
         }
     }
     s->fs = st;
@@ -2164,7 +2229,7 @@ raw_enter(flick *s, int id, int stype, int css_ok)
             js_init(&s->js, (s->f & FLICK_F_KEEP_BANG) != 0);
         } else if (stype == ST_JSON && (s->f & FLICK_F_JSON)) {
             s->raw_kind = R_JSON;
-            s->json_st = 0;
+            s->json_str = 0;
         }
         break;
     case E_style:
@@ -2281,13 +2346,12 @@ decode_refs(const uint8_t *v, size_t n, int quote, int all, uint8_t *d, int *see
         while (v < e && *v != '&') *d++ = *v++;
         if (v == e) return (size_t) (d - d0);
         left = (size_t) (e - v) - 1;
-        r = 0;
         if (left >= 5 && !memcmp(v + 1, "quot;", 5)) {
             r = 6;
             c = '"';
-        } else if (left >= 3 && v[2] == 't' && v[3] == ';' && (v[1] == 'l' || v[1] == 'g')) {
-            if (all && v[1] == 'g') r = 4;
-            c = (v[1] == 'l') ? '<' : '>';
+        } else if (all && left >= 3 && !memcmp(v + 1, "gt;", 3)) {
+            r = 4;
+            c = '>';
         } else if (left >= 4 && !memcmp(v + 1, "amp;", 4)) {
             const uint8_t *t = v + 5;
 
@@ -2317,6 +2381,23 @@ decode_refs(const uint8_t *v, size_t n, int quote, int all, uint8_t *d, int *see
         if (r) { *d++ = c; v += r; }
         else *d++ = *v++;
     }
+}
+
+/*
+ * With scripting on, <noscript> is raw text to the parser. "</noscript" in an
+ * attribute inside it does no harm as long as a quote or a reference follows;
+ * a space, '/' or '>' would make it the end tag. Such a tag is left as it is.
+ */
+NOINLINE int
+has_noscript_end(const uint8_t *v, size_t n)
+{
+    const uint8_t *e = v + n;
+
+    while ((v = memchr(v, '<', (size_t) (e - v))) != NULL) {
+        v++;
+        if (e - v >= 9 && ci_eq(v, 9, "/noscript")) return 1;
+    }
+    return 0;
 }
 
 static const uint8_t *
@@ -2422,6 +2503,7 @@ start_tag(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po)
 
         order[i] = (uint8_t) i;
         a->kind = (uint8_t) attr_kind(a->k, a->n0, (size_t) (a->n1 - a->n0));
+        if (UNLIKELY(a->cls & C_LT) && has_noscript_end(a->v0, (size_t) (a->v1 - a->v0))) raw = 1;
         if (foreign || !a->has_val) continue;
         if (a->kind == A_TYPE) {
             const uint8_t *v0 = a->v0, *v1 = a->v1;
@@ -2446,8 +2528,7 @@ start_tag(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po)
                 a->drop = 1;
         }
     }
-    if (overflow) raw = 1;
-    if (overflow) { stype = ST_OTHER; css_ok = 0; }
+    if (overflow) { raw = 1; stype = ST_OTHER; css_ok = 0; }
 
     if (UNLIKELY(raw)) {
         memcpy(o, p, (size_t) (q - p));
@@ -2648,8 +2729,11 @@ effects:
 INLINE int
 end_pop(flick *s, int id, unsigned fl, uint16_t key)
 {
-    int matched = st_pop_to(s, key);
+    int matched;
 
+    /* a </p> inside a <button> does not reach the <p> around it */
+    if (id == E_p && !s->nisland) return close_p(s);
+    matched = st_pop_to(s, key);
     if (id == E_p && matched) s->p_open--;
     if (matched && (fl & EF_PRE) && s->pre_depth) s->pre_depth--;
     if (id == E_foreignobject && s->nisland)
@@ -2664,6 +2748,21 @@ end_mark(flick *s, int id, unsigned fl)
     else if (!(fl & EF_TRANSP)) s->at_boundary = 0;
     s->last_kind = K_END;
     s->last_id = (uint8_t) id;
+}
+
+/* the counterpart of start_effects(), for the rare ways through end_tag() */
+static void
+end_effects(flick *s, int id, unsigned fl, uint16_t key)
+{
+    if (s->foreign_depth) {
+        if (fl & EF_FOREIGN) s->foreign_depth--;
+        s->at_boundary = 0;
+        s->last_kind = K_END;
+        s->last_id = 0;
+    } else {
+        end_pop(s, id, fl, key);
+        end_mark(s, id, fl);
+    }
 }
 
 static const uint8_t *
@@ -2691,28 +2790,17 @@ end_tag(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po)
         o = resolve(s, K_TEXT, 0, 0, o);
         memcpy(o, p, (size_t) (e - p));
         o += e - p;
-        if (s->foreign_depth) {
-            if (fl & EF_FOREIGN) s->foreign_depth--;
-            s->at_boundary = 0;
-            s->last_kind = K_END;
-            s->last_id = 0;
-        } else {
-            end_pop(s, id, fl, name_key(id, key));
-            end_mark(s, id, fl);
-        }
+        end_effects(s, id, fl, name_key(id, key));
         *po = o;
         return e;
     }
 
     if (UNLIKELY(s->foreign_depth)) {
         o = resolve(s, K_END, 0, 0, o);
-        if (fl & EF_FOREIGN) s->foreign_depth--;
         *o++ = '<'; *o++ = '/';
         o = put(o, name, nlen, end);
         *o++ = '>';
-        s->at_boundary = 0;
-        s->last_kind = K_END;
-        s->last_id = 0;
+        end_effects(s, id, fl, 0);
         *po = o;
         return e;
     }
@@ -2728,16 +2816,18 @@ end_tag(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po)
 
     if (UNLIKELY(!(s->f & FLICK_F_TAG_MASK))) {
         memcpy(o, p, (size_t) (e - p));
-        o += e - p;
-    } else if (wait) {
+        end_mark(s, id, fl);
+        *po = o + (e - p);
+        return e;
+    }
+    if (wait) {
         /* wait and see whether the next end tag makes this one unnecessary */
         while (s->npend == PEND_MAX || (s->npend && s->pend_bytes + nlen + 4 > PEND_BYTES))
             o = pend_shift(s, o);
         s->pend_ws[s->npend] = s->ws_keep;
-        s->pend_bytes++;
         s->pend_in[s->npend] = s->omit_in;
         s->pend[s->npend++] = (uint8_t) id;
-        s->pend_bytes = (uint8_t) (s->pend_bytes + nlen + 3);
+        s->pend_bytes = (uint8_t) (s->pend_bytes + nlen + 4);
         end_mark(s, id, fl);
         *po = o;
         return e;
@@ -2756,9 +2846,7 @@ end_tag(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po)
         if (s->settle_ws && !(fl & EF_BLOCK)) *o++ = s->settle_ws;
     }
 
-    if (!(s->f & FLICK_F_TAG_MASK)) {
-        /* copied above */
-    } else if (!s->no_hold && (fl & EF_OMIT) && (s->f & FLICK_F_END_TAGS) && !s->stack_broken
+    if (!s->no_hold && (fl & EF_OMIT) && (s->f & FLICK_F_END_TAGS) && !s->stack_broken
                && !s->lt_prev
                /* "<li><pre></li><li>": without the end tag the second item
                   would land inside the pre */
@@ -2818,15 +2906,7 @@ vtag_finish(flick *s, int self_close)
 
     s->mode = M_DATA;
     if (s->vt_end) {
-        if (s->foreign_depth) {
-            if (fl & EF_FOREIGN) s->foreign_depth--;
-            s->at_boundary = 0;
-            s->last_kind = K_END;
-            s->last_id = 0;
-        } else {
-            end_pop(s, id, fl, s->vt_key);
-            end_mark(s, id, fl);
-        }
+        end_effects(s, id, fl, s->vt_key);
     } else {
         int foreign = s->foreign_depth > 0;
 
@@ -2850,35 +2930,36 @@ raw_emit(flick *s, const uint8_t *p, const uint8_t *end, uint8_t *o)
     case R_CSS:
         return css_feed(&s->css, p, end, o);
     case R_JSON:
-        for (; p < end; p++) {
-            uint8_t c;
+        while (p < end) {
+            uint8_t c = *p;
 
-            if (s->json_st == 1) {
+            if (s->json_str && !s->json_esc.held) {
                 size_t n = flick_dsp.copy_until(o, p, (size_t) (end - p), &SET_JSON);
 
                 o += n; p += n;
+                if (n) s->json_esc.prev = o[-1];
                 if (p == end) break;
+                c = *p;
             }
-            c = *p;
-            switch (s->json_st) {
-            case 0:
-                if (c == ' ' || c == '\t' || c == '\n' || c == '\r') continue;
-                if (c == '"') s->json_st = 1;
+            if (s->json_str && (s->json_esc.held || c == '\\')) {
+                p = esc_run(&s->json_esc, p, end, &o);
+                continue;
+            }
+            if (c == '"') {
+                s->json_str = !s->json_str;
+                s->json_esc.prev = c;
+            } else if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+                p++;
+                continue;
+            } else if (c == '<') {
                 /* no JSON: hands off, or "< /script" becomes an end tag */
-                else if (c == '<') s->json_st = 3;
+                s->raw_kind = R_VERB;
                 break;
-            case 3:
-                break;
-            case 1:
-                if (c == '\\') s->json_st = 2;
-                else if (c == '"') s->json_st = 0;
-                break;
-            default:
-                s->json_st = 1;
             }
             *o++ = c;
+            p++;
         }
-        return o;
+        break;
     case R_TITLE:
         for (; p < end; p++) {
             if (ISWS(*p)) { s->ws_pending = s->title_started; continue; }
@@ -2898,6 +2979,7 @@ raw_finish(flick *s, uint8_t *o)
     switch (s->raw_kind) {
     case R_JS: o = js_finish(&s->js, o); break;
     case R_CSS: o = css_finish(&s->css, o, 0); break;
+    case R_JSON: o = esc_flush(&s->json_esc, o); break;
     case R_TITLE: s->ws_pending = 0; break;
     }
     s->raw_kind = R_VERB;
@@ -2931,6 +3013,9 @@ raw_run(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po, int final,
 
         if (!s->raw_esc) {
             q = memchr(p, '<', (size_t) (end - p));
+            /* only "</" and "<!" can mean something here */
+            while (q && q + 1 < end && q[1] != '/' && !(q[1] == '!' && s->raw_script))
+                q = memchr(q + 1, '<', (size_t) (end - q) - 1);
         } else {
             for (q = p; q < end && *q != '<' && *q != '-'; q++) { }
             if (q == end) q = NULL;
@@ -2981,7 +3066,7 @@ raw_run(flick *s, const uint8_t *p, const uint8_t *end, uint8_t **po, int final,
                     /* script data escaped: from here on nothing may change */
                     s->raw_esc = 1;
                     if (s->raw_kind == R_JS) o = js_go_verbatim(&s->js, o);
-                    else s->raw_kind = R_VERB;
+                    else { o = esc_flush(&s->json_esc, o); s->raw_kind = R_VERB; }
                 }
             } else if (s->raw_esc == 1) {
                 r = pm(p + 1, avail - 1, "script", 6);
@@ -3518,7 +3603,8 @@ flick_feed(flick *s, const uint8_t *in, size_t n, uint8_t *out)
                 if (!carry_add(s, p, fit)) goto oom;
                 p += fit;
                 s->fs = F_TAGNAME;
-                tag_find_end(s, s->carry, s->carry + s->clen);
+                /* from the name on: the '/' of an end tag does not end one */
+                tag_find_end(s, s->carry + (s->carry[1] == '/' ? 2 : 1), s->carry + s->clen);
                 o = vtag_begin(s, o);
                 break;
             }

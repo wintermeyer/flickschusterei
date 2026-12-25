@@ -25,33 +25,15 @@
 module AP_MODULE_DECLARE_DATA flickschusterei_module;
 
 #define FLICKSCHUSTEREI_FILTER "FLICKSCHUSTEREI"
+#define PIECE 65536   /* a mapped file comes as one bucket of megabytes */
 
 static const struct {
     const char *name;
     apr_uint32_t bit;
 } features[] = {
-    { "attr_quotes", FLICK_F_ATTR_QUOTES },
-    { "attr_empty", FLICK_F_ATTR_EMPTY },
-    { "attr_bool", FLICK_F_ATTR_BOOL },
-    { "attr_default", FLICK_F_ATTR_DEFAULT },
-    { "attr_class", FLICK_F_ATTR_CLASS },
-    { "attr_css", FLICK_F_ATTR_CSS },
-    { "attr_js", FLICK_F_ATTR_JS },
-    { "self_close", FLICK_F_SELF_CLOSE },
-    { "end_tags", FLICK_F_END_TAGS },
-    { "start_tags", FLICK_F_START_TAGS },
-    { "css", FLICK_F_CSS },
-    { "js", FLICK_F_JS },
-    { "json", FLICK_F_JSON },
-    { "keep_newlines", FLICK_F_KEEP_NEWLINES },
-    { "keep_bang_comments", FLICK_F_KEEP_BANG },
-    { "control_comments", FLICK_F_CONTROL },
-    { "sort_attrs", FLICK_F_SORT_ATTRS },
-    { "sort_class", FLICK_F_SORT_CLASS },
-    { "lowercase", FLICK_F_LOWERCASE },
-    { "attr_entities", FLICK_F_ATTR_ENTITIES },
-    { "entities", FLICK_F_ENTITIES },
-    { "lenient", FLICK_F_LENIENT },
+#define X(id, f) { #id, f },
+    FLICK_FEATURES(X)
+#undef X
     { NULL, 0 }
 };
 
@@ -226,6 +208,7 @@ flickschusterei_filter(ap_filter_t *f, apr_bucket_brigade *bb)
 
         rv = apr_bucket_read(e, &data, &len, APR_BLOCK_READ);
         if (rv != APR_SUCCESS) return rv;
+        if (len > PIECE && apr_bucket_split(e, PIECE) == APR_SUCCESS) len = PIECE;
         if (len) {
             buf = malloc(flick_bound(ctx->s, len));
             if (!buf) return APR_ENOMEM;
@@ -233,6 +216,11 @@ flickschusterei_filter(ap_filter_t *f, apr_bucket_brigade *bb)
             append(ctx, f, buf, n);
         }
         apr_bucket_delete(e);
+        if (len == PIECE && !APR_BRIGADE_EMPTY(ctx->bb)) {
+            rv = ap_pass_brigade(f->next, ctx->bb);
+            apr_brigade_cleanup(ctx->bb);
+            if (rv != APR_SUCCESS) return rv;
+        }
     }
 
     if (APR_BRIGADE_EMPTY(ctx->bb)) return APR_SUCCESS;

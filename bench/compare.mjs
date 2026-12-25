@@ -1,51 +1,61 @@
-// Size and speed of flick next to other HTML minifiers, over test/corpus.
-// Sizes are corpus totals; gzip -6 and brotli -5 are typical on-the-fly levels.
-import { execFileSync } from 'node:child_process';
-import { readdirSync, readFileSync } from 'node:fs';
-import { gzipSync, brotliCompressSync, constants } from 'node:zlib';
-import { ms, num, time, total } from './run.mjs';
+// Size and speed next to other HTML minifiers, over test/corpus or single pages.
+// Sizes are totals; gzip -6 and brotli -5 are typical on-the-fly levels.
+// Everything is timed without process start-up: the fastest of `runs` passes,
+// for our rows by the core itself (run.mjs).
+// Usage: node compare.mjs [page...]
+import { readFileSync } from 'node:fs';
 import minifyHtml from '@minify-html/node';
+import { minify as tdewolff } from '@tdewolff/minify';
 import { minify as hmt } from 'html-minifier-terser';
+import { dir, minify, num, pick, sizes, time, total } from './run.mjs';
 
-const dir = new URL('../test/corpus/', import.meta.url).pathname;
-const flick = new URL('../build/flickschusterei', import.meta.url).pathname;
-const files = readdirSync(dir).filter((f) => f.endsWith('.html')).map((f) => [f, readFileSync(dir + f)]);
-const gz = (b) => gzipSync(b, { level: 6 }).length;
-const br = (b) => brotliCompressSync(b, { params: { [constants.BROTLI_PARAM_QUALITY]: 5 } }).length;
+const pages = process.argv.slice(2);
+const names = pick(pages);
+const docs = names.map((f) => readFileSync(dir + f));
+const runs = pages.length ? 7 : 1;
 
-const flickRun = (args) => async (buf) => execFileSync(flick, args, { input: buf, maxBuffer: 1 << 28 });
+const terser = {
+  collapseWhitespace: true, removeComments: true, removeAttributeQuotes: true, removeOptionalTags: true,
+  collapseBooleanAttributes: true, removeRedundantAttributes: true, removeScriptTypeAttributes: true,
+  removeStyleLinkTypeAttributes: true, sortAttributes: true, continueOnParseError: true,
+};
+// ours are argument lists, the others functions
 const tools = {
-  'original': async (b) => b,
-  'flickschusterei (default)': flickRun([]),
-  'flickschusterei (comments all)': flickRun(['--comments', 'all']),
-  'flickschusterei (collapse, DOM-exact)': flickRun(['--whitespace', 'collapse']),
-  'minify-html (html only)': async (b) => minifyHtml.minify(b, {}),
-  'minify-html (+css +js)': async (b) => minifyHtml.minify(b, { minify_css: true, minify_js: true }),
-  'html-minifier-terser (html only)': async (b) => Buffer.from(await hmt(b.toString(), {
-    collapseWhitespace: true, removeComments: true, removeAttributeQuotes: true, removeOptionalTags: true,
-    collapseBooleanAttributes: true, removeRedundantAttributes: true, removeScriptTypeAttributes: true,
-    removeStyleLinkTypeAttributes: true, sortAttributes: true, continueOnParseError: true })),
-  'html-minifier-terser (+css +js)': async (b) => Buffer.from(await hmt(b.toString(), {
-    collapseWhitespace: true, removeComments: true, removeAttributeQuotes: true, removeOptionalTags: true,
-    collapseBooleanAttributes: true, removeRedundantAttributes: true, removeScriptTypeAttributes: true,
-    removeStyleLinkTypeAttributes: true, sortAttributes: true, minifyCSS: true, minifyJS: true,
-    continueOnParseError: true })),
+  original: null,
+  'flickschusterei (default)': [],
+  'flickschusterei (comments all)': ['--comments', 'all'],
+  'flickschusterei (collapse, DOM-exact)': ['--whitespace', 'collapse'],
+  'minify-html (html only)': (b) => minifyHtml.minify(b, {}),
+  'minify-html (+css +js)': (b) => minifyHtml.minify(b, { minify_css: true, minify_js: true }),
+  'tdewolff/minify (+css +js)': (b) => tdewolff('text/html', b.toString()),
+  'html-minifier-terser (html only)': (b) => hmt(b.toString(), terser),
+  'html-minifier-terser (+css +js)': (b) => hmt(b.toString(), { ...terser, minifyCSS: true, minifyJS: true }),
 };
 
-console.log(`${files.length} pages\n`);
-console.log('tool'.padEnd(34) + 'raw'.padStart(12) + 'gzip -6'.padStart(12) + 'brotli -5'.padStart(12) + 'failed'.padStart(8) + 'ms'.padStart(9));
-for (const [name, fn] of Object.entries(tools)) {
-  let raw = 0, g = 0, b = 0, failed = 0, ms = 0;
-  for (const [, buf] of files) {
-    let out;
-    const t0 = performance.now();
-    try { out = await fn(buf); } catch { out = buf; failed++; }
-    ms += performance.now() - t0;
-    raw += out.length; g += gz(out); b += br(out);
+const table = (...cells) => console.log(cells[0].padEnd(38) + cells.slice(1).map((c) => String(c).padStart(12)).join(''));
+console.log(`${names.length} pages, ${num(docs.reduce((n, b) => n + b.length, 0))} bytes\n`);
+table('tool', 'raw', 'gzip -6', 'brotli -5', 'failed', 'ms');
+for (const [name, tool] of Object.entries(tools)) {
+  if (Array.isArray(tool)) {
+    table(name, ...sizes(names.map((f) => minify(tool, f))), 0, (total(time([tool], names)[0], 'us') / 1e3).toFixed(2));
+    continue;
   }
-  console.log(name.padEnd(34) + num(raw).padStart(12) + num(g).padStart(12) + num(b).padStart(12) + String(failed).padStart(8) + num(Math.round(ms)).padStart(9));
+  let failed = 0, ms = 0;
+  const outs = [];
+  for (const doc of docs) {
+    let out = doc, best = Infinity;
+    try {
+      for (let i = 0; tool && i < runs; i++) {
+        const t0 = performance.now();
+        out = await tool(doc);
+        best = Math.min(best, performance.now() - t0);
+      }
+      if (tool) ms += best;
+    } catch (e) {
+      out = doc; failed++;
+      console.error(`${name}: ${String(e).slice(0, 200)}`);
+    }
+    outs.push(Buffer.from(out));
+  }
+  table(name, ...sizes(outs), failed, num(Math.round(ms * 10) / 10));
 }
-
-// in-process throughput of the core, without process start-up
-const [core] = time([[]]);
-console.log(`\ncore (16 KiB chunks, one core): ${ms(total(core, 'us'))} ms, ${num(Math.round(total(core, 'bytes') / total(core, 'us')))} MB/s`);

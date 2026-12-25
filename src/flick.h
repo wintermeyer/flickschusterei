@@ -53,8 +53,33 @@ extern "C" {
 #define FLICK_F_LOWERCASE    0x40000u /* lower-case tag and attribute names */
 #define FLICK_F_ATTR_ENTITIES 0x80000u /* "a &quot;b&quot;" becomes 'a "b"' */
 
-#define FLICK_F_ENTITIES    0x100000u /* &amp; &lt; &gt; &quot; &#39; become the character where that is safe */
+#define FLICK_F_ENTITIES    0x100000u /* &amp; &gt; &quot; &#39; become the character where that is safe */
 #define FLICK_F_LENIENT     0x200000u /* lean on the parser's error recovery, see docs/transformations.md */
+
+/* the names that directives and options are made of */
+#define FLICK_FEATURES(X) \
+    X(attr_quotes, FLICK_F_ATTR_QUOTES) \
+    X(attr_empty, FLICK_F_ATTR_EMPTY) \
+    X(attr_bool, FLICK_F_ATTR_BOOL) \
+    X(attr_default, FLICK_F_ATTR_DEFAULT) \
+    X(attr_class, FLICK_F_ATTR_CLASS) \
+    X(attr_css, FLICK_F_ATTR_CSS) \
+    X(attr_js, FLICK_F_ATTR_JS) \
+    X(self_close, FLICK_F_SELF_CLOSE) \
+    X(end_tags, FLICK_F_END_TAGS) \
+    X(start_tags, FLICK_F_START_TAGS) \
+    X(css, FLICK_F_CSS) \
+    X(js, FLICK_F_JS) \
+    X(json, FLICK_F_JSON) \
+    X(keep_newlines, FLICK_F_KEEP_NEWLINES) \
+    X(keep_bang_comments, FLICK_F_KEEP_BANG) \
+    X(control_comments, FLICK_F_CONTROL) \
+    X(sort_attrs, FLICK_F_SORT_ATTRS) \
+    X(sort_class, FLICK_F_SORT_CLASS) \
+    X(lowercase, FLICK_F_LOWERCASE) \
+    X(attr_entities, FLICK_F_ATTR_ENTITIES) \
+    X(entities, FLICK_F_ENTITIES) \
+    X(lenient, FLICK_F_LENIENT)
 
 #define FLICK_F_TAG_MASK      0x3f00ffu
 #define FLICK_F_DEFAULT       (0x1fffu | FLICK_F_CONTROL | FLICK_F_SORT_ATTRS | FLICK_F_LOWERCASE \
