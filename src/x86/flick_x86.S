@@ -179,8 +179,7 @@ flick_cu_avx2_loop:
         vpand   ymm1, ymm1, ymm2
         vpcmpeqb ymm1, ymm1, ymm11
         vpmovmskb ecx, ymm1
-        not     ecx
-        test    ecx, ecx
+        inc     ecx                         /* all ones become 0; else the lowest set bit is the first member */
         jnz     flick_cu_avx2_hit
         add     rax, 32
         cmp     rax, rdx

@@ -301,7 +301,9 @@ CPU has the instructions. NEON on aarch64; SSSE3 and AVX2 on x86-64.
 The copying kernels store each block while they scan it, and sets whose members
 differ in their low nibble need one table lookup instead of two. Both ideas
 come from the browsers: Firefox's `htmlaccel.h` and WebKit's
-`HTMLDocumentParserFastPath.cpp`.
+`HTMLDocumentParserFastPath.cpp`. On NEON `text_copy` goes one step further:
+every byte it stops at lies below 64, so one lookup in a table of 64 bytes
+classifies a block.
 
 `make checkasm` compares each assembler version with its C reference at every
 length up to 300 bytes, with input and output ending right before an unreadable
@@ -312,9 +314,9 @@ Time per call on an Apple M4 (`build/checkasm-bench --bench`):
 
 | Kernel | 32 bytes, C | 32 bytes, NEON | 1,024 bytes, C | 1,024 bytes, NEON |
 |---|---:|---:|---:|---:|
-| `text_copy` | 13.5 ns | 3.0 ns (4.5x) | 358.8 ns | 43.3 ns (8.3x) |
-| `copy_until` | 10.3 ns | 2.5 ns (4.1x) | 267.6 ns | 27.9 ns (9.6x) |
-| `attr_span` | 10.2 ns | 3.2 ns (3.2x) | 267.8 ns | 36.1 ns (7.4x) |
+| `text_copy` | 14.0 ns | 3.0 ns (4.6x) | 374.5 ns | 34.0 ns (11.0x) |
+| `copy_until` | 9.9 ns | 2.5 ns (4.0x) | 277.9 ns | 28.3 ns (9.8x) |
+| `attr_span` | 10.2 ns | 3.2 ns (3.1x) | 274.7 ns | 36.6 ns (7.5x) |
 
 Real pages gain less, because their pieces are short: half of all attribute
 values in the corpus are 13 bytes or less, half of all text runs 4 or less.
