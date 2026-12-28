@@ -2,14 +2,11 @@
 
 An HTML minifier for nginx, Apache and the command line.
 
-**The problem:** HTML minifiers are made for a build step, but most dynamic pages
-never see one. PHP, Rails or a CMS writes them for each request, with all the
-indentation and comments of the templates. Running a common minifier on every
-response is expensive: it needs the whole page in memory and 3 to 87 ms for an
-average one.
-
-**The solution:** a filter in the web server that minifies the page while it
-streams out, in about half a millisecond. The application does not change.
+HTML minifiers are a solution to a problem that should not exist in the first
+place: HTML pages that are larger than they need to be. But we live in an
+imperfect world. Many CMSs and other programs generate bloated HTML, which hurts
+web performance. Flickschusterei is an HTML minifier so fast that you can add it
+as a filter to nginx and Apache.
 
 **Why it is fast:** it reads the page once, from front to back, and writes the
 result as it goes. It builds no document tree and, up to level `standard`, holds
@@ -17,9 +14,6 @@ back one tag at most. Scripts are parsed only at `max`; below that a small lexer
 is enough. The core is C99 without dependencies, and the three busiest loops
 also exist in [assembler](#assembler), which makes whole pages 20 % faster on an
 Apple M4.
-
-**Is it for you?** Yes, if nginx or Apache sends large pages from templates. If
-your pages are minified already or only a few KB long, there is little to gain.
 
 ## A third more saved, in a fraction of the time
 
