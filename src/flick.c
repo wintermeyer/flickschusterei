@@ -18,7 +18,7 @@
 #include <string.h>
 
 /*
- * Where the time goes is known (see the page tables in README.md):
+ * Where the time goes is known (see the page table in docs/development.md):
  * short tags, short names, short values. The path they take is laid out in
  * one piece, and what is rare on real pages sits in functions of its own. A
  * profile-guided build does the same; this gets most of it from any compiler.

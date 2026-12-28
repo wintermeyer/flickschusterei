@@ -19,6 +19,36 @@ Two kinds of steps exist:
   parser how to recover from. A validator complains, a browser builds the same
   tree. Feature `lenient`, on at level `max`.
 
+## In short
+
+Depending on the level, it
+
+- collapses whitespace, and drops it at block boundaries in `aggressive` mode.
+- removes comments, but keeps hydration markers (`<!--$-->`, `<!---->`,
+  `<!--[-->`) and conditional comments in `safe` mode.
+- drops optional start and end tags (`</p>`, `</li>`, `<body>`).
+- shortens attributes: quotes, empty values, booleans, default `type`s,
+  `&quot;` inside a value (`"{&quot;a&quot;:1}"` becomes `'{"a":1}'`).
+- writes `&amp;`, `&gt;` and quote references as the character where
+  the parser reads it the same (`href="?a=1&amp;b=2"` becomes `href=?a=1&b=2`).
+- leans on the parser's error recovery (`lenient`): an end tag goes when the
+  next end tag closes its element anyway, and at the end of the document.
+  `<section><div><span>x</span></div></section>` becomes
+  `<section><div><span>x</section>`.
+- minifies inline CSS, JavaScript and JSON with its own streaming lexers.
+  Up to `standard` JavaScript loses comments and whitespace, no more.
+- shortens scripts at `max`: local variables get short names (`js_rename`),
+  `if(a){b()}` becomes `if(a)b()` and `true` becomes `!0` (`js_syntax`),
+  `{"a":1}` becomes `{a:1}` (`js_rewrite`), and strings get the quotes that need
+  fewer backslashes (`js_quotes`).
+- shortens SVG at `max`: path data (`svg_path`), `<path></path>` (`svg_close`)
+  and the `xmlns` that HTML ignores (`svg_xmlns`).
+- sorts attributes: `class` first, values that never repeat last. That helps
+  Brotli.
+
+`<pre>` and `<textarea>` keep their whitespace. SVG and MathML keep their case
+and `/>`.
+
 ## Conforming steps
 
 | Step | Feature | Rule it uses |
@@ -245,7 +275,7 @@ to write.
 | No renaming in scripts that are minified already | better on one page, worse on another, nothing in total |
 | Quotes around font names, `<meta charset>` for `http-equiv` | no gain after Brotli |
 | Base64 images to text | 124 bytes, on one page; content would be decoded and escaped anew |
-| Constants and functions moved to where they are used | what terser gains by it rests on assumptions about the program that cannot be checked, see the README |
+| Constants and functions moved to where they are used | what terser gains by it rests on assumptions about the program that cannot be checked, see [benchmarks.md](benchmarks.md#where-another-tool-is-ahead-and-why-that-stays) |
 | `<!doctypehtml>` | valid recovery, saves 1 byte per page |
 | Closing `}` at the end of a style sheet | CSS closes open blocks at end of input; about 120 bytes on 9 MB |
 | `0.5` to `.5` in CSS | same number token; about 200 bytes on 9 MB |
