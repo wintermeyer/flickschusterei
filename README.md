@@ -19,9 +19,7 @@ also exist in [assembler](#assembler), which makes whole pages 20 % faster on an
 Apple M4.
 
 **Is it for you?** Yes, if nginx or Apache sends large pages from templates. If
-your pages are minified already or only a few KB long, there is little to gain: a
-new Rails 8.1 application with one scaffold saves about 100 bytes per page after
-gzip. It also has no nginx or Apache in front unless you add one.
+your pages are minified already or only a few KB long, there is little to gain.
 
 ## A third more saved, in a fraction of the time
 
