@@ -17,19 +17,19 @@ Flickschusterei is late to the party. Similar tools have been around for years,
 but they are much slower. We tested them all on 31 real pages, from Hacker News
 to The New York Times, with CSS and JavaScript minification switched on:
 
-| Per page | Saves | Bytes saved | Takes | Time needed |
+| Per page | Smaller HTML | Smaller download | Takes | Time needed |
 |---|---:|---:|---:|---:|
-| **Flickschusterei `max`** | **1,681 bytes** | **100 %** | **0.56 ms** | **100 %** |
-| **Flickschusterei `standard`** | **1,173 bytes** | **70 %** | **0.32 ms** | **57 %** |
-| minify-html | 1,163 bytes | 69 % | 3.1 ms | 550 % |
-| tdewolff/minify | 1,072 bytes | 64 % | 4.1 ms | 740 % |
-| html-minifier-terser | 1,256 bytes | 75 % | 87 ms | 15,400 % |
+| **Flickschusterei `max`** | **10.4 %** | **1,681 bytes** | **0.56 ms** | **100 %** |
+| **Flickschusterei `standard`** | **7.4 %** | **1,173 bytes** | **0.32 ms** | **57 %** |
+| minify-html | 9.3 % | 1,163 bytes | 3.1 ms | 550 % |
+| tdewolff/minify | 10.1 % | 1,072 bytes | 4.1 ms | 740 % |
+| html-minifier-terser | 6.5 % | 1,256 bytes | 87 ms | 15,400 % |
 
-**`standard` already matches minify-html in a tenth of the time.** `max` beats
-all of them and is still five times as fast as the quickest.
+**`standard` already matches the download of minify-html in a tenth of the time.**
+`max` beats all of them and is still five times as fast as the quickest.
 
-Average of the 31 pages (371 KB of HTML each), bytes after Brotli, one core of an
-Apple M4. The percentages compare with `max`. More in
+Average of the 31 pages (371 KB of HTML each) on one core of an Apple M4. The
+download is measured after Brotli, *Time needed* compares with `max`. More in
 [benchmarks.md](docs/benchmarks.md).
 
 ## What it saves on real pages
