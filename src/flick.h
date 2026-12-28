@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-#define FLICK_VERSION "0.1.0"
+#define FLICK_VERSION "1.0.0"
 
 /* whitespace modes */
 #define FLICK_WS_OFF        0  /* text untouched */
