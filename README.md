@@ -17,27 +17,27 @@ Flickschusterei is late to the party. Similar tools have been around for years,
 but they are much slower. We tested them all on 31 real pages, from Hacker News
 to The New York Times, with CSS and JavaScript minification switched on:
 
-| Per page | Smaller HTML | Smaller download | Takes | Time needed |
-|---|---:|---:|---:|---:|
-| **Flickschusterei `max`** | **10.4 %** | **1,681 bytes** | **0.56 ms** | **100 %** |
-| **Flickschusterei `standard`** | **7.4 %** | **1,173 bytes** | **0.32 ms** | **57 %** |
-| minify-html | 9.3 % | 1,163 bytes | 3.1 ms | 550 % |
-| tdewolff/minify | 10.1 % | 1,072 bytes | 4.1 ms | 740 % |
-| html-minifier-terser | 6.5 % | 1,256 bytes | 87 ms | 15,400 % |
+| | HTML saved<br>(bigger is better) | Time per page<br>(smaller is better) | Relative time<br>(smaller is better) |
+|---|---:|---:|---:|
+| **Flickschusterei `max`** | **10.4 %** | **0.56 ms** | **100 %** |
+| **Flickschusterei `standard`** | **7.4 %** | **0.32 ms** | **57 %** |
+| minify-html | 9.3 % | 3.1 ms | 550 % |
+| tdewolff/minify | 10.1 % | 4.1 ms | 740 % |
+| html-minifier-terser | 6.5 % | 87 ms | 15,400 % |
 
-**`standard` already matches the download of minify-html in a tenth of the time.**
-`max` beats all of them and is still five times as fast as the quickest.
+**`max` saves the most HTML and is still five times as fast as the quickest of
+the others.** After Brotli, `standard` already matches minify-html in a tenth of
+the time.
 
-Average of the 31 pages (371 KB of HTML each) on one core of an Apple M4. The
-download is measured after Brotli, *Time needed* compares with `max`. More in
-[benchmarks.md](docs/benchmarks.md).
+Average of the 31 pages (371 KB of HTML each) on one core of an Apple M4,
+*Relative time* compares with `max`. More in [benchmarks.md](docs/benchmarks.md).
 
 ## What it saves on real pages
 
-Level `max` on an Apple M4, one core. *Smaller HTML* compares the page before
-compression, *Smaller download* the page after Brotli:
+Level `max` on an Apple M4, one core. *HTML saved* compares the page before
+compression, *Download saved* the page after Brotli:
 
-| Page | HTML in bytes | Smaller HTML | Smaller download | Time |
+| Page | HTML in bytes | HTML saved | Download saved | Time |
 |---|---:|---:|---:|---:|
 | spiegel.de | 1,854,849 | 3.4 % | 1.6 % | 3.26 ms |
 | tagesschau.de | 1,627,237 | 30.4 % | 9.5 % | 1.24 ms |
