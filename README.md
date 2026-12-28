@@ -8,6 +8,9 @@ imperfect world. Many CMSs and other programs generate bloated HTML, which hurts
 web performance. Flickschusterei is an HTML minifier so fast that you can add it
 as a filter to nginx and Apache.
 
+Flickschusterei is for you if you are a web performance freak: if every bit
+counts and you want to serve the fastest page possible.
+
 ## Faster and smaller
 
 Flickschusterei is late to the party. Similar tools have been around for years,
