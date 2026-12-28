@@ -142,3 +142,7 @@ FlickschustereiFeatures -js_rename +sort_class
 - [Transformations](docs/transformations.md): what goes, and why that is safe
 - [Benchmarks](docs/benchmarks.md): the comparison with other tools in detail
 - [Development](docs/development.md): assembler and tests
+
+## License
+
+[MIT](LICENSE)
