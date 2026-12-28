@@ -1,14 +1,27 @@
 # Flickschusterei
 
-Minifies HTML inside the web server, as the response streams out, or as a
-command line tool for files and pipes. One C99 core without dependencies,
-wrapped as an nginx filter module, an Apache 2.4 output filter and a program. In
-the server it handles whatever produces the HTML: static files, PHP, Rails
-behind a proxy, SSI.
+An HTML minifier for nginx, Apache and the command line.
 
-Up to level `standard` the core holds one tag at most. Level `max` also collects
-each script, up to 1 MiB, to rename its variables. The output is
-never longer than the input.
+**The problem:** HTML minifiers are made for a build step, but most dynamic pages
+never see one. PHP, Rails or a CMS writes them for each request, with all the
+indentation and comments of the templates. Running a common minifier on every
+response is expensive: it needs the whole page in memory and 3 to 87 ms for an
+average one.
+
+**The solution:** a filter in the web server that minifies the page while it
+streams out, in about half a millisecond. The application does not change.
+
+**Why it is fast:** it reads the page once, from front to back, and writes the
+result as it goes. It builds no document tree and, up to level `standard`, holds
+back one tag at most. Scripts are parsed only at `max`; below that a small lexer
+is enough. The core is C99 without dependencies, and the three busiest loops
+also exist in [assembler](#assembler), which makes whole pages 20 % faster on an
+Apple M4.
+
+**Is it for you?** Yes, if nginx or Apache sends large pages from templates. If
+your pages are minified already or only a few KB long, there is little to gain: a
+new Rails 8.1 application with one scaffold saves about 100 bytes per page after
+gzip. It also has no nginx or Apache in front unless you add one.
 
 ## A third more saved, in a fraction of the time
 
@@ -246,8 +259,8 @@ CustomLog logs/flickschusterei.log flickschusterei "expr=-n note('flickschustere
   But `f.name` and `f.toString()` of a local function give other results, and
   code that finds its arguments by their names breaks (AngularJS 1 without
   `$inject`; names that start with `$` stay).
-- A script that `js_rename` or `js_syntax` works on is sent when its end tag has
-  arrived, not bit by bit.
+- A script that `js_rename` or `js_syntax` works on is collected, up to 1 MiB, and
+  sent when its end tag has arrived, not bit by bit.
 - From `standard` on, JavaScript is read by a lexer, not a parser. A line that starts
   with a regular expression literal, after a line like `let x` without a
   semicolon, is taken for a division, and runs of spaces in the literal shrink.
