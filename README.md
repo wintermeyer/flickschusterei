@@ -8,17 +8,11 @@ imperfect world. Many CMSs and other programs generate bloated HTML, which hurts
 web performance. Flickschusterei is an HTML minifier so fast that you can add it
 as a filter to nginx and Apache.
 
-**Why it is fast:** it reads the page once, from front to back, and writes the
-result as it goes. It builds no document tree and, up to level `standard`, holds
-back one tag at most. Scripts are parsed only at `max`; below that a small lexer
-is enough. The core is C99 without dependencies, and the three busiest loops
-also exist in [assembler](#assembler), which makes whole pages 20 % faster on an
-Apple M4.
+## Faster and smaller
 
-## A third more saved, in a fraction of the time
-
-31 real pages, from Hacker News to The New York Times, every tool with CSS and
-JavaScript switched on:
+Flickschusterei is late to the party. Similar tools have been around for years,
+but they are much slower. We tested them all on 31 real pages, from Hacker News
+to The New York Times, with CSS and JavaScript minification switched on:
 
 | | Smaller download | Time |
 |---|---:|---:|
@@ -31,12 +25,8 @@ JavaScript switched on:
 **`standard` already matches minify-html in a tenth of the time.** `max` beats
 all of them and is still five times as fast as the quickest.
 
-It gives the smallest download on 26 of the 31 pages;
-[where another tool is ahead](#where-another-tool-is-ahead-and-why-that-stays)
-says why.
-
-Download after Brotli, quality 5. Apple M4, one core. `make bench` reproduces
-it, and [Size](#size) has all the numbers.
+Download after Brotli, time for all 31 pages on one core of an Apple M4. More
+under [Size](#size).
 
 ## Levels
 
