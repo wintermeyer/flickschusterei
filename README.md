@@ -10,56 +10,28 @@ Up to level `standard` the core holds one tag at most. Level `max` also collects
 each script, up to 1 MiB, to rename its variables. The output is
 never longer than the input.
 
-## What it brings
+## A third more saved, in a fraction of the time
 
-The home page of The New York Times, 1,571,327 bytes of HTML, through four
-minifiers. *Transfer* is what travels to the visitor: servers compress HTML,
-the browser unpacks it, and these numbers are the page after Brotli. *Saved* is
-how much smaller that download gets. *Time* is what the minifier needs for the
-page, and the last column sets it against Flickschusterei at `max`.
+31 real pages, from Hacker News to The New York Times, every tool with CSS and
+JavaScript switched on:
 
-| | Page | Transfer (Brotli) | Saved | Time | Time, `max` = 100 % |
-|---|---:|---:|---:|---:|---:|
-| original | 1,571,327 | 167,389 | | | |
-| **Flickschusterei, `safe`** (default) | 1,570,496 | 167,574 | -0.1 % | 0.29 ms | 6 % |
-| **Flickschusterei, `standard`** | 1,537,941 | 163,814 | 2.1 % | 1.33 ms | 29 % |
-| **Flickschusterei, `max`** | 1,399,683 | 159,342 | **4.8 %** | 4.54 ms | 100 % |
-| minify-html, HTML only | 1,549,247 | 167,257 | 0.1 % | 4.1 ms | 90 % |
-| minify-html, with CSS and JS | 1,411,509 | 162,662 | 2.8 % | 13.3 ms | 293 % |
-| tdewolff/minify, with CSS and JS | 1,403,081 | 159,890 | 4.5 % | 17.6 ms | 388 % |
-| html-minifier-terser, HTML only | 1,550,331 | 167,106 | 0.2 % | 74.2 ms | 1,634 % |
-| html-minifier-terser, with CSS and JS | 1,404,000 | 159,529 | 4.7 % | 678 ms | 14,938 % |
+| | Smaller download | Time |
+|---|---:|---:|
+| **Flickschusterei `max`** | **3.4 %** | **17 ms** |
+| **Flickschusterei `standard`** | **2.4 %** | **10 ms** |
+| minify-html | 2.4 % | 96 ms |
+| tdewolff/minify | 2.2 % | 128 ms |
+| html-minifier-terser | 2.5 % | 2,682 ms |
 
-All of them keep the 142 comments that this page needs: React, Vue and Svelte
-find their place in server-rendered HTML by comments like `<!---->` and
-`<!--[-->`. Left to themselves the other tools delete every comment, and the
-page no longer hydrates. That bug buys them up to 320 bytes. For a page
-without such a framework, the same contest with every comment removed:
+**`standard` already matches minify-html in a tenth of the time.** `max` beats
+all of them and is still five times as fast as the quickest.
 
-| | Page | Transfer (Brotli) | Saved | Time | Time, `max` = 100 % |
-|---|---:|---:|---:|---:|---:|
-| **Flickschusterei, `max`, `comments all`** | 1,398,422 | 159,147 | **4.9 %** | 4.55 ms | 100 % |
-| minify-html, with CSS and JS | 1,410,019 | 162,646 | 2.8 % | 13.5 ms | 297 % |
-| tdewolff/minify, with CSS and JS | 1,401,591 | 159,597 | 4.7 % | 17.5 ms | 385 % |
-| html-minifier-terser, with CSS and JS | 1,402,839 | 159,209 | 4.9 % | 698 ms | 15,347 % |
+It gives the smallest download on 26 of the 31 pages;
+[where another tool is ahead](#where-another-tool-is-ahead-and-why-that-stays)
+says why.
 
-What that means:
-
-- **It gives the smallest download both ways,** 187 bytes ahead of
-  html-minifier-terser with the comments and 62 without them.
-- **It is the fastest by far.** The tool that comes closest in size needs 149
-  times as long. Only minify-html without CSS and JavaScript is a little
-  quicker than `max`, and it saves 0.1 %.
-- **`safe` does nothing for this page.** It finds 831 spare bytes, and Brotli
-  happens to pack the shorter page 185 bytes worse. The command line tool can
-  rule that out ([Never larger](#never-larger)).
-- **Your page may gain more.** The Times serves mostly script, and well built
-  already. At `max` the download of a PHP manual page shrinks by 9.0 %, that of
-  tagesschau.de by 9.5 %.
-
-Snapshot of 2026-11-03 from the Internet Archive, Apple M4, one core, Brotli
-quality 5, a usual setting for pages compressed on the fly;
-`node bench/compare.mjs nyt` reproduces it.
+Download after Brotli, quality 5. Apple M4, one core. `make bench` reproduces
+it, and [Size](#size) has all the numbers.
 
 ## Levels
 
