@@ -364,9 +364,11 @@ show that the page stays the same, and leaves a script alone when they do not.
 The other tools go further in three places, and each is a risk they take for
 you:
 
-- **Comments.** They delete all of them. A page rendered by React, Vue or
-  Svelte then no longer hydrates. `comments safe`, the default, keeps the
-  comments that look like markers.
+- **Comments.** minify-html and tdewolff/minify delete the markers that React,
+  Vue and Svelte hydrate by, unless you tell them to keep every comment.
+  html-minifier-terser does so with `removeComments`, unless you list the
+  exceptions yourself. Flickschusterei tells markers from prose by default
+  (`comments safe`).
 - **`\u003C` in strings.** They write every one as `<`. If `/script` follows,
   the script ends right there and the rest of the string becomes markup, which
   is what the escape was put there to prevent. Flickschusterei writes `<` only
