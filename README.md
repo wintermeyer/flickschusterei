@@ -21,9 +21,9 @@ to The New York Times, with CSS and JavaScript minification switched on:
 |---|---:|---:|---:|
 | **Flickschusterei `max`** | **10.4 %** | **0.56 ms** | **100 %** |
 | **Flickschusterei `standard`** | **7.4 %** | **0.32 ms** | **57 %** |
-| minify-html | 9.3 % | 3.1 ms | 550 % |
-| tdewolff/minify | 10.1 % | 4.1 ms | 740 % |
-| html-minifier-terser | 6.5 % | 87 ms | 15,400 % |
+| [minify-html](https://github.com/wilsonzlin/minify-html) | 9.3 % | 3.1 ms | 550 % |
+| [tdewolff/minify](https://github.com/tdewolff/minify) | 10.1 % | 4.1 ms | 740 % |
+| [html-minifier-terser](https://github.com/terser/html-minifier-terser) | 6.5 % | 87 ms | 15,400 % |
 
 **`max` saves the most HTML and is still five times as fast as the quickest of
 the others.** After Brotli, `standard` already matches minify-html in a tenth of
